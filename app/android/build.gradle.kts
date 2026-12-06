@@ -26,7 +26,7 @@ subprojects {
 // the Kotlin 2.x DSL without applying the plugin.)
 subprojects {
     if (project.name == "receive_sharing_intent") {
-        pluginManager.withPlugin("com.android.library") {
+        afterEvaluate {
             extensions.findByType(
                 com.android.build.gradle.LibraryExtension::class.java
             )?.let { ext ->
@@ -45,7 +45,7 @@ tasks.register<Delete>("clean") {
 // issue as receive_sharing_intent. Align its Java to 17.
 subprojects {
     if (project.name == "tflite_flutter") {
-        pluginManager.withPlugin("com.android.library") {
+        afterEvaluate {
             extensions.findByType(
                 com.android.build.gradle.LibraryExtension::class.java
             )?.let { ext ->

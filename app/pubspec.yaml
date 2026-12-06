@@ -2,7 +2,7 @@ name: muse_companion
 description: "Muse Companion - a full-color Muse gadget companion app for Android (iOS, macOS and Windows to follow)."
 publish_to: 'none'
 
-version: 0.3.1+13
+version: 0.3.2+14
 
 environment:
   sdk: ^3.11.1
@@ -24,7 +24,7 @@ dependencies:
   # Runtime permission requests (Bluetooth, notifications).
   permission_handler: 11.4.0
   # On-device wake word detection (openWakeWord TFLite models).
-  tflite_flutter: ^0.11.0
+  tflite_flutter: ^0.12.1
   # Battery level for the device.health command.
   battery_plus: ^6.2.1
   # Pre-built agent framework: tool-calling agent loop for the
@@ -99,3 +99,10 @@ flutter:
     - assets/wake_word/melspectrogram.tflite
     - assets/wake_word/embedding_model.tflite
     - assets/wake_word/hey_jarvis_v0.1.tflite
+
+# AGP 9 removed getDefaultProguardFile('proguard-android.txt'), which
+# flutter_inappwebview_android 1.1.3 (pulled in by model_viewer_plus) still
+# uses. The 6.2.0 beta line carries the fix (proguard-android-optimize.txt).
+# Override the app-facing package so the whole platform set stays matched.
+dependency_overrides:
+  flutter_inappwebview: 6.2.0-beta.3
