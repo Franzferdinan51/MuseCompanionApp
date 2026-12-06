@@ -106,6 +106,9 @@ class CompanionSettings {
     this.adbInfoSharingEnabled = false,
     this.usbStorageEnabled = true,
     this.usbSerialEnabled = true,
+    this.wakeWordEnabled = false,
+    this.wakeWordModel = 'hey_jarvis',
+    this.wakeWordSensitivity = 0.5,
     this.lmStudioEnabled = false,
     this.lmStudioUrl = 'http://100.68.208.113:1234',
     this.lmStudioModel = '',
@@ -113,6 +116,17 @@ class CompanionSettings {
     this.lmStudioAgentModel = '',
     this.systemOneEnabled = false,
     this.systemOneUrl = 'http://100.68.208.113:8765',
+    this.voiceProvider = 'android',
+    this.openRouterModel = 'fish-audio/s2.1-pro-free:free',
+    this.openRouterVoice = '',
+    this.localTtsBase = 'http://192.168.1.96:8799',
+    this.homeAssistantEnabled = false,
+    this.homeAssistantBaseUrl = '',
+    this.mqttEnabled = false,
+    this.mqttHost = '',
+    this.mqttPort = 1883,
+    this.mqttUsername = '',
+    this.mqttTopicPrefix = 'muse/',
   });
 
   /// One of `light`, `dark` or `system`.
@@ -163,6 +177,18 @@ class CompanionSettings {
   /// user opts out.
   final bool usbSerialEnabled;
 
+  /// Listen for the wake word ("Hey Jarvis" stand-in until a "Hey Muse"
+  /// model is trained) on the companion screen. Off by default; costs
+  /// extra battery when on.
+  final bool wakeWordEnabled;
+
+  /// Which bundled openWakeWord model to listen for (e.g. 'hey_jarvis').
+  final String wakeWordModel;
+
+  /// openWakeWord detection sensitivity, 0.0-1.0. Higher catches more but
+  /// false-positives more.
+  final double wakeWordSensitivity;
+
   /// Let a local AI model (via LM Studio) control the phone. Off until the
   /// user opts in.
   final bool lmStudioEnabled;
@@ -189,6 +215,48 @@ class CompanionSettings {
   /// Base URL of the SystemOne router, e.g. http://100.68.208.113:8765.
   final String systemOneUrl;
 
+  /// Voice provider: 'android' (native on-device TTS, the default) or
+  /// 'openrouter' (OpenRouter cloud TTS). Opt-in only; the Android path
+  /// is untouched and stays the default.
+  final String voiceProvider;
+
+  /// OpenRouter TTS model id, user-editable in Settings (OpenRouter rotates
+  /// free models, so this is never hard-coded). Defaults to the free
+  /// Fish Audio model; Settings also offers a Drama 3 preset.
+  final String openRouterModel;
+
+  /// OpenRouter TTS voice id (a Fish Audio reference/voice id), or ''
+  /// for the model's default voice.
+  final String openRouterVoice;
+
+  /// Base URL of the local Mac TTS server (Drama 3 / Qwen3-TTS).
+  final String localTtsBase;
+
+  /// Let Muse read and drive the smart home through Home Assistant.
+  /// Off until the user opts in and enters a base URL + token.
+  final bool homeAssistantEnabled;
+
+  /// Home Assistant base URL, e.g. http://homeassistant.local:8123.
+  /// The long-lived token lives in secure storage, never here.
+  final String homeAssistantBaseUrl;
+
+  /// Let Muse publish to an MQTT broker. Off until the user opts in.
+  final bool mqttEnabled;
+
+  /// MQTT broker host, e.g. 192.168.1.10. The password lives in
+  /// secure storage, never here.
+  final String mqttHost;
+
+  /// MQTT broker port, 1-65535. Default 1883.
+  final int mqttPort;
+
+  /// MQTT username, or '' for anonymous.
+  final String mqttUsername;
+
+  /// All agent publishes stay under this prefix (default `muse/`).
+  /// Muse cannot publish outside it.
+  final String mqttTopicPrefix;
+
   CompanionSettings copyWith({
     String? theme,
     bool? keepScreenOn,
@@ -203,6 +271,9 @@ class CompanionSettings {
     bool? adbInfoSharingEnabled,
     bool? usbStorageEnabled,
     bool? usbSerialEnabled,
+    bool? wakeWordEnabled,
+    String? wakeWordModel,
+    double? wakeWordSensitivity,
     bool? lmStudioEnabled,
     String? lmStudioUrl,
     String? lmStudioModel,
@@ -210,6 +281,17 @@ class CompanionSettings {
     String? lmStudioAgentModel,
     bool? systemOneEnabled,
     String? systemOneUrl,
+    String? voiceProvider,
+    String? openRouterModel,
+    String? openRouterVoice,
+    String? localTtsBase,
+    bool? homeAssistantEnabled,
+    String? homeAssistantBaseUrl,
+    bool? mqttEnabled,
+    String? mqttHost,
+    int? mqttPort,
+    String? mqttUsername,
+    String? mqttTopicPrefix,
   }) {
     return CompanionSettings(
       theme: theme ?? this.theme,
@@ -227,6 +309,10 @@ class CompanionSettings {
           adbInfoSharingEnabled ?? this.adbInfoSharingEnabled,
       usbStorageEnabled: usbStorageEnabled ?? this.usbStorageEnabled,
       usbSerialEnabled: usbSerialEnabled ?? this.usbSerialEnabled,
+      wakeWordEnabled: wakeWordEnabled ?? this.wakeWordEnabled,
+      wakeWordModel: wakeWordModel ?? this.wakeWordModel,
+      wakeWordSensitivity:
+          wakeWordSensitivity ?? this.wakeWordSensitivity,
       lmStudioEnabled: lmStudioEnabled ?? this.lmStudioEnabled,
       lmStudioUrl: lmStudioUrl ?? this.lmStudioUrl,
       lmStudioModel: lmStudioModel ?? this.lmStudioModel,
@@ -234,6 +320,19 @@ class CompanionSettings {
       lmStudioAgentModel: lmStudioAgentModel ?? this.lmStudioAgentModel,
       systemOneEnabled: systemOneEnabled ?? this.systemOneEnabled,
       systemOneUrl: systemOneUrl ?? this.systemOneUrl,
+      voiceProvider: voiceProvider ?? this.voiceProvider,
+      openRouterModel: openRouterModel ?? this.openRouterModel,
+      openRouterVoice: openRouterVoice ?? this.openRouterVoice,
+      localTtsBase: localTtsBase ?? this.localTtsBase,
+      homeAssistantEnabled:
+          homeAssistantEnabled ?? this.homeAssistantEnabled,
+      homeAssistantBaseUrl:
+          homeAssistantBaseUrl ?? this.homeAssistantBaseUrl,
+      mqttEnabled: mqttEnabled ?? this.mqttEnabled,
+      mqttHost: mqttHost ?? this.mqttHost,
+      mqttPort: mqttPort ?? this.mqttPort,
+      mqttUsername: mqttUsername ?? this.mqttUsername,
+      mqttTopicPrefix: mqttTopicPrefix ?? this.mqttTopicPrefix,
     );
   }
 
@@ -279,6 +378,11 @@ class CompanionSettings {
       usbSerialEnabled: map['usb_serial_enabled'] is bool
           ? map['usb_serial_enabled']! as bool
           : true,
+      wakeWordEnabled: map['wake_word_enabled'] == true,
+      wakeWordModel: map['wake_word_model'] is String
+          ? map['wake_word_model']! as String
+          : 'hey_jarvis',
+      wakeWordSensitivity: _wakeSensitivity(map['wake_word_sensitivity']),
       lmStudioEnabled: map['lm_studio_enabled'] == true,
       lmStudioUrl: _lmStudioUrl(map['lm_studio_url']),
       lmStudioModel: _lmStudioModel(map['lm_studio_model']),
@@ -292,7 +396,68 @@ class CompanionSettings {
       ),
       systemOneEnabled: map['system_one_enabled'] == true,
       systemOneUrl: _systemOneUrl(map['system_one_url']),
+      voiceProvider: _voiceProvider(map['voice_provider']),
+      openRouterModel: _openRouterModel(map['openrouter_model']),
+      openRouterVoice: _openRouterVoice(map['openrouter_voice']),
+      localTtsBase: _localTtsBase(map['local_tts_base']),
+      homeAssistantEnabled: map['home_assistant_enabled'] == true,
+      homeAssistantBaseUrl: _httpUrl(map['home_assistant_base_url']),
+      mqttEnabled: map['mqtt_enabled'] == true,
+      mqttHost: _mqttHost(map['mqtt_host']),
+      mqttPort: _mqttPort(map['mqtt_port']),
+      mqttUsername: _mqttUsername(map['mqtt_username']),
+      mqttTopicPrefix: _mqttPrefix(map['mqtt_topic_prefix']),
     );
+  }
+
+  /// Plain http(s) URL up to 256 chars, or '' when unset/invalid.
+  static String _httpUrl(Object? value) {
+    if (value is String) {
+      final url = value.trim();
+      if ((url.startsWith('http://') || url.startsWith('https://')) &&
+          url.length <= 256) {
+        return url;
+      }
+    }
+    return '';
+  }
+
+  /// Broker host: hostname, IPv4, or [IPv6]. Empty when unset/invalid.
+  static String _mqttHost(Object? value) {
+    if (value is! String) return '';
+    final host = value.trim().toLowerCase();
+    if (host.isEmpty || host.length > 256) return '';
+    final ok = RegExp(r'^[a-z0-9.\-_\[\]:]+$').hasMatch(host);
+    return ok ? host : '';
+  }
+
+  static int _mqttPort(Object? value) {
+    final port = value is num ? value.toInt() : 1883;
+    if (port < 1 || port > 65535) return 1883;
+    return port;
+  }
+
+  static String _mqttUsername(Object? value) {
+    if (value is! String) return '';
+    final name = value.trim();
+    return name.length <= 128 ? name : '';
+  }
+
+  /// Topic prefix the agent may publish under. Normalized to end with
+  /// exactly one `/`; falls back to `muse/` when empty or invalid.
+  static String _mqttPrefix(Object? value) {
+    if (value is! String) return 'muse/';
+    final prefix = value.trim();
+    if (prefix.isEmpty || prefix.length > 120) return 'muse/';
+    if (!RegExp(r'^[A-Za-z0-9/_-]+$').hasMatch(prefix)) return 'muse/';
+    final clean = prefix.replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) return 'muse/';
+    return '$clean/';
+  }
+
+  static double _wakeSensitivity(Object? value) {
+    final v = value is num ? value.toDouble() : 0.5;
+    return v.clamp(0.0, 1.0);
   }
 
   static String _cameraFacing(Object? value) =>
@@ -366,6 +531,47 @@ class CompanionSettings {
       }
     }
     return 'http://100.68.208.113:8765';
+  }
+
+  /// Voice provider: 'openrouter' only when explicitly stored; anything
+  /// else (including missing) means the Android TTS default.
+  static String _voiceProvider(Object? value) =>
+      value == 'openrouter' ? 'openrouter' : 'android';
+
+  /// OpenRouter model id: printable ASCII, capped in length. Empty or bad
+  /// values fall back to the free Fish Audio default.
+  static String _openRouterModel(Object? value) {
+    if (value is! String) return 'fish-audio/s2.1-pro-free:free';
+    final id = value.trim();
+    if (id.isEmpty || id.length > 160) return 'fish-audio/s2.1-pro-free:free';
+    for (final unit in id.codeUnits) {
+      if (unit < 0x21 || unit > 0x7e) return 'fish-audio/s2.1-pro-free:free';
+    }
+    return id;
+  }
+
+  /// Local TTS server base URL: an http(s) URL, else the LAN default.
+  static String _localTtsBase(Object? value) {
+    if (value is String) {
+      final url = value.trim();
+      if ((url.startsWith('http://') || url.startsWith('https://')) &&
+          url.length <= 120) {
+        return url.replaceAll(RegExp(r'/+$'), '');
+      }
+    }
+    return 'http://192.168.1.96:8799';
+  }
+
+  /// OpenRouter voice id: same shape as a model id; empty means the
+  /// model's default voice.
+  static String _openRouterVoice(Object? value) {
+    if (value is! String) return '';
+    final id = value.trim();
+    if (id.length > 160) return '';
+    for (final unit in id.codeUnits) {
+      if (unit < 0x21 || unit > 0x7e) return '';
+    }
+    return id;
   }
 }
 

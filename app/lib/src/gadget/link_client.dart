@@ -35,6 +35,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'chat_events.dart';
+import '../../app/approval_service.dart';
 import 'envelope.dart';
 import 'invoke.dart';
 import 'noise_xx.dart';
@@ -258,13 +259,27 @@ abstract class LinkSocket {
   Future<void> close();
 }
 
+/// The link socket died mid-session (e.g. `Bad state: StreamSink is
+/// closed`). Extends [StateError] so existing `on StateError` handlers keep
+/// working, but callers can also catch it by type and route the session
+/// through the normal reconnect path instead of letting it escape as an
+/// unhandled async exception.
+class LinkSocketClosed extends StateError {
+  LinkSocketClosed([super.message = 'socket closed']);
+}
+
 class _IoLinkSocket implements LinkSocket {
   _IoLinkSocket(this._socket);
   final WebSocket _socket;
 
   @override
   Future<void> send(Uint8List data) async {
-    _socket.add(data);
+    if (_socket.closeCode != null) throw LinkSocketClosed();
+    try {
+      _socket.add(data);
+    } on StateError {
+      throw LinkSocketClosed();
+    }
   }
 
   @override
@@ -340,12 +355,14 @@ class LinkSession {
     required RunCommand runCommand,
     required String userAgent,
     LinkConnector? connect,
+    Duration heartbeatInterval = const Duration(seconds: 60),
   })  : _url = noiseUrl(noiseHost, vmId),
         _token = vmAuthToken,
         _device = device,
         _runCommand = runCommand,
         _userAgent = userAgent,
-        _connect = connect;
+        _connect = connect,
+        _heartbeatInterval = heartbeatInterval;
 
   final String _url;
   final String _token;
@@ -353,6 +370,7 @@ class LinkSession {
   final RunCommand _runCommand;
   final String _userAgent;
   final LinkConnector? _connect;
+  final Duration _heartbeatInterval;
 
   LinkSocket? _socket;
   NoiseTransport? _transport;
@@ -364,6 +382,9 @@ class LinkSession {
   final Map<int, MessageDecoder> _sideDecoders = {};
   int _streamId = 0;
   String _registerId = '';
+  /// Maps server `prompt` ids to our ApprovalService request ids,
+  /// so `prompt.close` can withdraw the right question.
+  final Map<String, String> _serverPromptIds = {};
   final Map<int, _Request> _requests = {};
   DateTime? registeredAt;
 
@@ -375,6 +396,17 @@ class LinkSession {
 
   /// Called once the VM accepts `link.register`.
   void Function()? onRegistered;
+
+  /// Server-sent display card (hermes-gadget-sdk `display` message).
+  /// Args: title, body, ttlSeconds (0 = until dismissed).
+  void Function(String title, String body, int ttlSeconds)? onDisplayCard;
+
+  /// Server-sent transient one-liner (hermes-gadget-sdk `notice` message).
+  void Function(String text)? onNotice;
+
+  /// Server-sent live working-state text (hermes-gadget-sdk `status`).
+  /// Empty string clears it.
+  void Function(String text)? onWorkingStatus;
 
   /// Called once the reply subscription has been written to the socket,
   /// so a following chat post is not missed.
@@ -422,6 +454,8 @@ class LinkSession {
       return await readFuture;
     } finally {
       _alive = false;
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
       for (final request in _requests.values) {
         if (!request.done.isCompleted) {
           request.done.completeError(StateError('session ended'));
@@ -606,13 +640,37 @@ class LinkSession {
   Future<void> _sendFrames(List<Uint8List> frames) {
     final next = _sendTail.then((_) async {
       final socket = _socket;
-      if (socket == null) throw StateError('session ended');
+      if (socket == null) throw LinkSocketClosed('session ended');
       for (final frame in frames) {
-        await socket.send(frame);
+        try {
+          await socket.send(frame);
+        } on StateError {
+          // The sink died mid-session ("Bad state: StreamSink is closed").
+          throw LinkSocketClosed();
+        }
       }
     });
     _sendTail = next.then((_) {}, onError: (_) {});
     return next;
+  }
+
+  /// Tracks a fire-and-forget send. A dead socket ends the session through
+  /// the normal reconnect path instead of escaping as an unhandled async
+  /// exception.
+  void _trackTask(Future<void> task) {
+    _tasks.add(task);
+    task.then((_) {}, onError: (Object e) {
+      if (e is LinkSocketClosed) _socketDied();
+    }).whenComplete(() => _tasks.remove(task));
+  }
+
+  /// The socket died mid-session: close it so the read loop finishes and
+  /// [run] returns [Outcome.closed] through the normal reconnect path.
+  void _socketDied() {
+    final socket = _socket;
+    if (socket == null) return;
+    onStatus?.call('link socket closed; reconnecting');
+    unawaited(socket.close());
   }
 
   Future<Outcome> _readLoop(StreamIterator<Uint8List> incoming) async {
@@ -706,7 +764,80 @@ class LinkSession {
     }
   }
 
+  /// Handles hermes-gadget-sdk `type`-based server messages:
+  /// `prompt`, `prompt.close`, `display`, `notice`, `status`.
+  /// Returns true when the message was consumed.
+  bool _handleTypedMessage(Map<String, Object?> message) {
+    final type = message['type']?.toString();
+    if (type == null) return false;
+    switch (type) {
+      case 'prompt': {
+        final id = message['id']?.toString();
+        if (id == null || id.isEmpty) return true;
+        final title = message['title']?.toString() ?? 'Confirm?';
+        final text = message['text']?.toString() ?? '';
+        final ttlS = (message['ttl_s'] as num?)?.toInt() ?? 300;
+        onStatus?.call('in:prompt:$id');
+        // Route through the same ApprovalService the on-phone agent uses:
+        // one question at a time, 600ms debounce, exactly-once answer.
+        final future = ApprovalService.instance.requestApproval(
+          title: title,
+          body: text,
+          timeout: Duration(seconds: ttlS.clamp(5, 600)),
+        );
+        // Remember which ApprovalRequest answers this server prompt.
+        final ourId = ApprovalService.instance.lastRequestId;
+        if (ourId != null) _serverPromptIds[id] = ourId;
+        future.then((approved) {
+          _serverPromptIds.remove(id);
+          final reply = <String, Object?>{
+            'type': 'prompt.reply',
+            'id': id,
+            'answer': approved ? 'yes' : 'no',
+          };
+          _trackTask(send(reply));
+          onStatus?.call('prompt:$id:${approved ? "yes" : "no"}');
+        });
+        return true;
+      }
+      case 'prompt.close': {
+        final id = message['id']?.toString();
+        if (id != null) {
+          final ourId = _serverPromptIds.remove(id);
+          if (ourId != null) {
+            ApprovalService.instance.closeRequest(ourId);
+          }
+          onStatus?.call('in:prompt.close:$id');
+        }
+        return true;
+      }
+      case 'display': {
+        final title = message['title']?.toString() ?? '';
+        final body = message['body']?.toString() ?? '';
+        final ttlS = (message['ttl_s'] as num?)?.toInt() ?? 0;
+        onStatus?.call('in:display');
+        onDisplayCard?.call(title, body, ttlS);
+        return true;
+      }
+      case 'notice': {
+        final text = message['text']?.toString() ?? '';
+        onStatus?.call('in:notice');
+        onNotice?.call(text);
+        return true;
+      }
+      case 'status': {
+        final text = message['text']?.toString() ?? '';
+        onWorkingStatus?.call(text);
+        return true;
+      }
+    }
+    return false;
+  }
+
   Outcome? _handle(Map<String, Object?> message, {int? sourceStream}) {
+    // hermes-gadget-sdk typed messages (prompt/display/notice/status)
+    // take precedence over the legacy method/event shapes.
+    if (_handleTypedMessage(message)) return null;
     final method = message['method']?.toString();
     final eventName = message['event']?.toString();
     if (method != null) {
@@ -723,19 +854,13 @@ class LinkSession {
         // The firmware sends one heartbeat as soon as register is acked,
         // then daily. The VM uses it as a sign the command path is up.
         // Send heartbeats every 60s to keep the command path marked as up.
-        final beat = send({'method': 'link.heartbeat'});
-        _tasks.add(beat);
-        beat.whenComplete(() => _tasks.remove(beat));
+        _trackTask(send({'method': 'link.heartbeat'}));
         // Periodic heartbeat to keep device.invoke routing alive.
         _heartbeatTimer?.cancel();
-        _heartbeatTimer = Timer.periodic(const Duration(seconds: 60), (_) {
-          final hb = send({'method': 'link.heartbeat'});
-          _tasks.add(hb);
-          hb.whenComplete(() => _tasks.remove(hb));
+        _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
+          _trackTask(send({'method': 'link.heartbeat'}));
         });
-        final task = _openChatSubscription();
-        _tasks.add(task);
-        task.whenComplete(() => _tasks.remove(task));
+        _trackTask(_openChatSubscription());
         _requestIdentity();
       }
       return null;
@@ -746,9 +871,7 @@ class LinkSession {
     }
     final parsed = parseInvoke(message);
     if (parsed != null) {
-      final task = _invoke(parsed, sourceStream: sourceStream);
-      _tasks.add(task);
-      task.whenComplete(() => _tasks.remove(task));
+      _trackTask(_invoke(parsed, sourceStream: sourceStream));
     }
     return null;
   }

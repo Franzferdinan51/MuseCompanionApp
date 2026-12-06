@@ -98,6 +98,14 @@ Commands registered with `link.register`. This is the complete list — there is
 | `phone.tap`, `phone.swipe`, `phone.type`, `phone.press` | Tap, swipe, type, press back/home/recents/notifications/quick settings/lock/power. Needs Screen control | Implemented — needs working invoke path |
 | `phone.screen_control` | Report whether Screen control is on, or open its system page | Implemented — needs working invoke path |
 | `usb.*` | USB storage and serial — see the USB OTG section above | Implemented — needs working invoke path |
+| `file.list`, `file.read`, `file.write`, `file.delete` | Sandboxed workspace files for notes, data, images (text or base64) | Implemented — needs working invoke path |
+| `scene.save`, `scene.list`, `scene.run`, `scene.delete` | Named offline routines: 1–10 steps run on the phone | Implemented — needs working invoke path |
+| `sensors.read` | Accelerometer, gyroscope, magnetometer + availability | Implemented — needs working invoke path |
+| `media.enqueue`, `media.queue`, `media.play`, `media.control`, `media.clear` | Audio playback queue on the phone speaker | Implemented — needs working invoke path |
+| `display.show_card`, `display.card_status`, `display.clear_card` | Interactive card with buttons on the stage; choice read back | Implemented — needs working invoke path |
+| `vision.analyze` | On-device OCR + barcodes from a workspace image | Implemented — needs working invoke path |
+| `home.status`, `home.states`, `home.call` | Home Assistant states and services (opt-in, Settings) | Implemented — needs working invoke path |
+| `mqtt.status`, `mqtt.publish` | MQTT under one topic prefix (opt-in, Settings) | Implemented — needs working invoke path |
 
 ## Getting started
 

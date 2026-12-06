@@ -17,11 +17,14 @@
 // of a crash. Permissions are requested here so both the chat screen
 // and a Muse `link.invoke` ask the user the same way.
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../src/gadget/phone_actions.dart';
+import 'openrouter_tts.dart';
 
 const MethodChannel _phoneChannel = MethodChannel('dev.musecompanion/phone');
 
@@ -107,6 +110,33 @@ class PhoneBridge implements PhoneActions {
   static final ValueNotifier<bool> speaking = ValueNotifier<bool>(false);
   static int _speakGeneration = 0;
 
+  /// Master voice killswitch (2026-10-04): when false, [speak] is a no-op.
+  /// Set from the "Speak replies" setting; blocks ALL TTS paths at the
+  /// lowest level, so no code path can bypass the user's choice.
+  static bool speakEnabled = true;
+
+  /// Voice provider: 'android' (native TTS, the default) or 'openrouter'
+  /// (OpenRouter cloud TTS, opt-in). Synced from settings in main.dart.
+  /// The Android path below is byte-for-byte the original behavior.
+  static String voiceProvider = 'android';
+
+  /// OpenRouter TTS model id, user-editable in Settings.
+  static String openRouterModel = kDefaultOpenRouterModel;
+
+  /// OpenRouter TTS voice id (Fish Audio reference id), or '' for default.
+  static String openRouterVoice = '';
+
+  /// Base URL of the local Mac TTS server, for the local models
+  /// (Drama 3 / Qwen3-TTS). Synced from settings in main.dart.
+  static String localTtsBase = kDefaultLocalTtsBase;
+
+  /// OpenRouter API key from secure storage. Null/empty means the
+  /// OpenRouter path is unavailable and speak() falls back to Android TTS.
+  static String? openRouterApiKey;
+
+  /// Shared OpenRouter playback, so stopSpeak() can interrupt it.
+  static final OpenRouterTts _openRouterTts = OpenRouterTts();
+
   @override
   Future<Uint8List> captureJpeg({String facing = 'back'}) async {
     await _ensure(Permission.camera, 'Camera');
@@ -153,12 +183,50 @@ class PhoneBridge implements PhoneActions {
     return bytes;
   }
 
+  /// RMS mic amplitude (0..1) while recording, for the waveform UI.
+  /// Returns 0 when not recording or on any error.
+  Future<double> recordingAmplitude() async {
+    try {
+      final value = await _call<double>('recordingAmplitude');
+      if (value == null) return 0.0;
+      return value.clamp(0.0, 1.0);
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
   @override
   Future<void> speak(String text) async {
+    if (!speakEnabled) return;
     final generation = ++_speakGeneration;
     speaking.value = true;
     try {
-      await _call<void>('speak', {'text': text});
+      final key = openRouterApiKey;
+      if (voiceProvider == 'openrouter' &&
+          isLocalTtsModel(openRouterModel)) {
+        // Local Mac TTS server (Drama 3 / Qwen3-TTS); no key needed.
+        await _openRouterTts.synthesizeAndPlay(
+          text: text,
+          apiKey: '',
+          model: openRouterModel,
+          voice: openRouterVoice,
+          localBase: localTtsBase,
+        );
+      } else if (voiceProvider == 'openrouter' &&
+          key != null &&
+          key.isNotEmpty) {
+        // Opt-in cloud path. Any failure surfaces as an exception;
+        // the Android path below is unchanged.
+        await _openRouterTts.synthesizeAndPlay(
+          text: text,
+          apiKey: key,
+          model: openRouterModel,
+          voice: openRouterVoice,
+        );
+      } else {
+        // Default Android TTS path: exactly the original behavior.
+        await _call<void>('speak', {'text': text});
+      }
     } finally {
       // Only the latest generation clears the flag: an older speak whose
       // native call was flushed by a newer one must not mark us idle.
@@ -174,6 +242,8 @@ class PhoneBridge implements PhoneActions {
   Future<void> stopSpeak() async {
     _speakGeneration++;
     speaking.value = false;
+    // Best-effort: no-op when the OpenRouter path was never used.
+    await _openRouterTts.stop();
     await _call<void>('stopSpeak');
   }
 
@@ -264,6 +334,12 @@ class PhoneBridge implements PhoneActions {
         await _ensure(Permission.phone, 'Phone');
       case 'phone.sms':
       case 'phone.messages':
+        if (Platform.isIOS) {
+          throw const PhoneActionException(
+            'SMS is not available on iOS - Apple does not allow apps to '
+            'read or send text messages. Use iMessage sharing instead.',
+          );
+        }
         await _ensure(Permission.sms, 'SMS');
       case 'phone.contacts':
         await _ensure(Permission.contacts, 'Contacts');

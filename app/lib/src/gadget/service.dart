@@ -23,6 +23,7 @@
 // it expires, and immediately if the API rejects it.
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -31,6 +32,7 @@ import 'commands.dart';
 import 'identity.dart';
 import 'link_client.dart';
 import 'muse_api.dart';
+import '../../app/activity_log.dart';
 
 const String defaultNoiseHost = 'hatch.metaaivm.com';
 const double backoffBaseS = 2.0;
@@ -96,6 +98,8 @@ class Backoff {
     var delay = backoffBaseS * (1 << failures);
     if (delay > backoffMaxS) delay = backoffMaxS;
     failures += 1;
+    // +/-20% jitter so retries don't hammer in lockstep.
+    delay *= 0.8 + 0.4 * _random.nextDouble();
     return delay > floor ? delay : floor;
   }
 
@@ -104,6 +108,8 @@ class Backoff {
     floor = 0;
   }
 }
+
+final Random _random = Random();
 
 typedef ServiceLogger = void Function(String message);
 
@@ -148,7 +154,9 @@ class GadgetService {
   final ServiceLogger _logger;
 
   /// Draws a character image discovered on `GET /identity`.
-  final Future<void> Function(String url)? onCharacterUrl;
+  /// Returns true when the image was drawn; the service retries and
+  /// eventually re-sends the intro when it keeps failing.
+  final Future<bool> Function(String url)? onCharacterUrl;
 
   /// Remembers that the setup message was accepted, across app launches.
   /// Called with false when the pairing is removed.
@@ -158,6 +166,19 @@ class GadgetService {
       StreamController<ConnectionState>.broadcast();
   final StreamController<ChatEvent> _chatEvents =
       StreamController<ChatEvent>.broadcast();
+
+  /// Server-sent display cards (hermes-gadget-sdk `display`).
+  final StreamController<DisplayCard> _displayCards =
+      StreamController<DisplayCard>.broadcast();
+
+  /// Server-sent transient one-liners (hermes-gadget-sdk `notice`).
+  final StreamController<String> _notices =
+      StreamController<String>.broadcast();
+
+  /// Server-sent live working-state text (hermes-gadget-sdk `status`).
+  /// Empty string clears it.
+  final StreamController<String> _workingStatus =
+      StreamController<String>.broadcast();
 
   ConnectionState _connectionState = ConnectionState.stopped;
   String _statusDetail = '';
@@ -185,6 +206,16 @@ class GadgetService {
 
   /// Assistant events from `/chat/subscribe`.
   Stream<ChatEvent> get onChatEvent => _chatEvents.stream;
+
+  /// Display cards from the server. The UI shows title + body until
+  /// ttlSeconds elapses (0 = until dismissed).
+  Stream<DisplayCard> get onDisplayCard => _displayCards.stream;
+
+  /// Transient one-line notices from the server.
+  Stream<String> get onNotice => _notices.stream;
+
+  /// Live working-state text from the server ("" clears it).
+  Stream<String> get onWorkingStatus => _workingStatus.stream;
 
   ConnectionState get connectionState => _connectionState;
 
@@ -227,10 +258,27 @@ class GadgetService {
   Identity get identity => _identity;
 
   void _setState(ConnectionState state, [String detail = '']) {
+    final changed = _connectionState != state;
     _connectionState = state;
     _statusDetail = detail;
     if (!_state.isClosed) {
       _state.add(state);
+    }
+    // Mirror connection changes to the Activity tab.
+    if (changed) {
+      final label = switch (state) {
+        ConnectionState.connected => 'Connected to Muse',
+        ConnectionState.connecting => 'Connecting to Muse',
+        ConnectionState.waiting => 'Waiting for Muse',
+        ConnectionState.unpaired => 'Unpaired',
+        ConnectionState.stopped => 'Service stopped',
+      };
+      ActivityLog.instance.add(
+        ActivityKind.system,
+        label,
+        detail: detail,
+        ok: state != ConnectionState.unpaired,
+      );
     }
   }
 
@@ -435,11 +483,26 @@ class GadgetService {
       final url = avatarUrlFromIdentity(result);
       final draw = onCharacterUrl;
       if (url != null && draw != null) {
-        unawaited(draw(url));
+        unawaited(_drawCharacterWithRetry(draw, url));
       }
     };
     session.onChatEvent = (event) {
       if (!_chatEvents.isClosed) _chatEvents.add(event);
+    };
+    session.onDisplayCard = (title, body, ttlSeconds) {
+      if (!_displayCards.isClosed) {
+        _displayCards.add(DisplayCard(
+          title: title,
+          body: body,
+          ttl: Duration(seconds: ttlSeconds),
+        ));
+      }
+    };
+    session.onNotice = (text) {
+      if (text.isNotEmpty && !_notices.isClosed) _notices.add(text);
+    };
+    session.onWorkingStatus = (text) {
+      if (!_workingStatus.isClosed) _workingStatus.add(text);
     };
     session.onRegistered = () {
       _setState(ConnectionState.connected, _agentName ?? 'registered');
@@ -469,6 +532,35 @@ class GadgetService {
         : DateTime.now().difference(registeredAt).inMilliseconds / 1000;
     _log('session ended: ${outcome.name}');
     return (outcome, lasted);
+  }
+
+  /// Draw the Muse character from the identity URL, retrying transient
+  /// failures before giving up.
+  ///
+  /// Fresh installs used to sit on the generic logo forever when the first
+  /// draw failed: the intro was already marked sent, so no later session
+  /// retried it. Now a draw that keeps failing resets the intro flag, so
+  /// the next session asks the Muse for its character again.
+  Future<void> _drawCharacterWithRetry(
+      Future<bool> Function(String url) draw, String url) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (await draw(url)) {
+          _log('character drawn from identity');
+          return;
+        }
+        _log('character draw not applied, attempt ${attempt + 1}');
+      } catch (e) {
+        _log('character draw failed, attempt ${attempt + 1}: $e');
+      }
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(seconds: 2 * (attempt + 1)));
+      }
+    }
+    _log('character draw failed after 3 attempts; intro will be retried');
+    _introSent = false;
+    final persist = persistIntro;
+    if (persist != null) unawaited(persist(false));
   }
 
   /// Ask the Muse to draw its character, once per pairing.
@@ -592,4 +684,19 @@ class GadgetService {
     final value = map[key];
     return value is String ? value : fallback;
   }
+}
+
+/// A card overlay pushed by the server (hermes-gadget-sdk `display`).
+class DisplayCard {
+  const DisplayCard({
+    required this.title,
+    required this.body,
+    required this.ttl,
+  });
+
+  final String title;
+  final String body;
+
+  /// How long to show it; zero means until dismissed.
+  final Duration ttl;
 }

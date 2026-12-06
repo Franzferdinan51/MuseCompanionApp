@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// The primary companion surface: name + battery header, the pixel avatar
+// The primary companion surface: name + battery header, the avatar
 // inside a fixed round stage, captions below it, and a bottom bar showing
 // connection state. The stage follows the full-UI boards: a portrait that
 // moves inside the disc, a state word, blinks, gaze, boot, shutdown, a
@@ -25,27 +25,29 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app/avatar_motion.dart';
-import '../app/captions.dart';
 import '../app/model.dart';
 import '../app/pixel_avatar.dart';
+import '../app/wake_word.dart';
 import '../src/gadget/chat_events.dart';
 import '../src/gadget/phone_actions.dart';
 import '../src/gadget/service.dart';
 import '../main.dart';
-import 'chat_screen.dart';
 import 'dashboard_screen.dart';
 import 'pairing_screen.dart';
 import 'muse_theme.dart';
 import 'avatar_video_stage.dart';
+import '../app/choice_cards.dart';
 import 'scope.dart';
-import 'settings_screen.dart';
 
 /// Shared observer so the companion screen knows when it is covered.
 final RouteObserver<ModalRoute<dynamic>> routeObserver =
     RouteObserver<ModalRoute<dynamic>>();
 
 class CompanionScreen extends StatefulWidget {
-  const CompanionScreen({super.key});
+  const CompanionScreen({super.key, this.onMenu});
+
+  /// Opens the navigation drawer; null hides the menu button.
+  final VoidCallback? onMenu;
 
   @override
   State<CompanionScreen> createState() => _CompanionScreenState();
@@ -174,8 +176,12 @@ class _CompanionScreenState extends State<CompanionScreen> with RouteAware {
     final scope = AppScope.of(context);
     return StreamBuilder<void>(
       stream: scope.presentation.stream,
-      builder: (context, _) =>
-          _Surface(scope: scope, asleep: _asleep, onSleep: _toggleSleep),
+      builder: (context, _) => _Surface(
+        scope: scope,
+        asleep: _asleep,
+        onSleep: _toggleSleep,
+        onMenu: widget.onMenu,
+      ),
     );
   }
 }
@@ -185,83 +191,195 @@ class _Surface extends StatelessWidget {
     required this.scope,
     required this.asleep,
     required this.onSleep,
+    this.onMenu,
   }) : super(key: const ValueKey('companion_surface'));
 
   final AppScope scope;
   final bool asleep;
   final VoidCallback onSleep;
+  final VoidCallback? onMenu;
 
   @override
   Widget build(BuildContext context) {
     final presentation = scope.presentation;
     final theme = Theme.of(context);
+    // Landscape gets a two-column layout (see _LandscapeBody) so the
+    // width is used instead of stacking everything into one crowded
+    // center strip. Portrait keeps the classic stacked look.
+    final landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     return Scaffold(
       backgroundColor: museInk,
       body: DecoratedBox(
         decoration: museBackdrop(),
-        child: SafeArea(
-          child: Column(
-            children: [
-              _Header(
-                name: presentation.name ?? 'Muse',
-                battery: presentation.battery,
-                asleep: asleep,
-                onSleep: onSleep,
-              ),
-              Expanded(
-                child: Stack(
-                  children: [
-                    Column(
-                      children: [
-                        Expanded(
-                          child: _Character(
-                            presentation: presentation,
-                            asleep: asleep,
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: Column(
+              children: [
+                _Header(
+                  name: presentation.name ?? 'Muse',
+                  battery: presentation.battery,
+                  asleep: asleep,
+                  onSleep: onSleep,
+                  onMenu: onMenu,
+                ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Column(
+                        children: [
+                          Expanded(
+                            child: landscape
+                                ? _LandscapeBody(
+                                    presentation: presentation,
+                                    asleep: asleep,
+                                    theme: theme,
+                                  )
+                                : _PortraitBody(
+                                    presentation: presentation,
+                                    asleep: asleep,
+                                    theme: theme,
+                                  ),
                           ),
-                        ),
-                        Text(
-                          'Tap to pet, hold to talk',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: museMist.withValues(alpha: 0.82),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        _StatusLines(lines: presentation.lines),
-                        const SizedBox(height: 12),
-                        _BottomBar(
-                          state:
-                              presentation.connection ??
-                              ConnectionState.unpaired,
-                          detail: presentation.statusDetail,
-                        ),
-                      ],
-                    ),
-                    if (asleep)
-                      Positioned.fill(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: onSleep,
-                          child: ColoredBox(
-                            color: museInk.withValues(alpha: 0.94),
-                            child: Center(
-                              child: Text(
-                                'Tap to wake',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  color: museMist,
-                                  letterSpacing: 1.2,
+                        ],
+                      ),
+                      if (asleep)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onSleep,
+                            child: ColoredBox(
+                              color: museInk.withValues(alpha: 0.94),
+                              child: Center(
+                                child: Text(
+                                  'Tap to wake',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: museMist,
+                                    letterSpacing: 1.2,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Portrait Home tab: the classic vertically stacked layout.
+class _PortraitBody extends StatelessWidget {
+  const _PortraitBody({
+    required this.presentation,
+    required this.asleep,
+    required this.theme,
+  });
+
+  final PresentationState presentation;
+  final bool asleep;
+  final ThemeData theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey('companion_portrait'),
+      children: [
+        Expanded(
+          child: _Character(presentation: presentation, asleep: asleep),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Tap to pet, hold to talk',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: museMist.withValues(alpha: 0.82),
+          ),
+        ),
+        const SizedBox(height: 8),
+        // Long status text ("Taking a photo…") ellipsizes instead of
+        // overflowing.
+        _StatusLines(lines: presentation.lines),
+        const SizedBox(height: 12),
+        _ConnectionStatus(
+          key: const ValueKey('connection_status'),
+          state: presentation.connection ?? ConnectionState.unpaired,
+          detail: presentation.statusDetail,
+        ),
+      ],
+    );
+  }
+}
+
+/// Landscape Home tab: two columns so the width gets used instead of
+/// stacking everything into a crowded center strip. Avatar (shrunk a
+/// touch for breathing room) + caption on the left, status pills
+/// stacked compactly and vertically centered on the right.
+class _LandscapeBody extends StatelessWidget {
+  const _LandscapeBody({
+    required this.presentation,
+    required this.asleep,
+    required this.theme,
+  });
+
+  final PresentationState presentation;
+  final bool asleep;
+  final ThemeData theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      key: const ValueKey('companion_landscape'),
+      children: [
+        // Left: avatar + caption.
+        Expanded(
+          flex: 6,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: [
+                Expanded(
+                  child: _Character(presentation: presentation, asleep: asleep),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Tap to pet, hold to talk',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: museMist.withValues(alpha: 0.82),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Right: status pills stacked compactly. The scroll view guards
+        // against overflow on very short landscape heights.
+        Expanded(
+          flex: 5,
+          child: Center(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _StatusLines(lines: presentation.lines),
+                  const SizedBox(height: 12),
+                  _ConnectionStatus(
+                    key: const ValueKey('connection_status'),
+                    state: presentation.connection ?? ConnectionState.unpaired,
+                    detail: presentation.statusDetail,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -272,12 +390,14 @@ class _Header extends StatelessWidget {
     required this.battery,
     required this.asleep,
     required this.onSleep,
+    this.onMenu,
   }) : super(key: const ValueKey('companion_header'));
 
   final String name;
   final int? battery;
   final bool asleep;
   final VoidCallback onSleep;
+  final VoidCallback? onMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -288,6 +408,12 @@ class _Header extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         child: Row(
           children: [
+            if (onMenu != null)
+              IconButton(
+                tooltip: 'Menu',
+                icon: const Icon(Icons.menu),
+                onPressed: onMenu,
+              ),
             const Padding(
               padding: EdgeInsets.only(left: 6),
               child: MuseLogo(size: 36),
@@ -382,18 +508,124 @@ class _Character extends StatefulWidget {
   State<_Character> createState() => _CharacterState();
 }
 
-class _CharacterState extends State<_Character> {
+class _CharacterState extends State<_Character> with WidgetsBindingObserver {
   bool _holding = false;
   bool _pointerDown = false;
   int _bounce = 0;
   int _pets = 0;
   DateTime? _listenStarted;
   Timer? _arm;
+  WakeWordService? _wakeWord;
+  StreamSubscription<void>? _wakeWordSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Backgrounded / screen off: stop the mic, stop the battery drain.
+    // Foreground companion screen is the only place detection runs.
+    if (!mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      _syncWakeWord();
+    } else {
+      _wakeWord?.pause();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scope = AppScope.of(context);
+    _wakeWordSub?.cancel();
+    _wakeWordSub = scope.presentation.stream.listen((_) {
+      if (mounted) _syncWakeWord();
+    });
+    _syncWakeWord();
+  }
+
+  @override
+  void didUpdateWidget(_Character oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.asleep != widget.asleep) _syncWakeWord();
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _wakeWordSub?.cancel();
+    _wakeWord?.dispose();
     _arm?.cancel();
     super.dispose();
+  }
+
+  /// Keep openWakeWord in step with the wake-word settings. Idempotent.
+  Future<void> _syncWakeWord() async {
+    if (!mounted) return;
+    final scope = AppScope.of(context);
+    final settings = scope.presentation.settings;
+    _wakeWord ??= WakeWordService(onDetected: _onWakeWord);
+    await _wakeWord!.sync(
+      enabled: settings.wakeWordEnabled && !widget.asleep,
+      sensitivity: settings.wakeWordSensitivity,
+    );
+  }
+
+  /// Wake word was heard: barge in on any speech, then record a timed
+  /// voice note and post it — the same pipeline as voice.listen.
+  Future<void> _onWakeWord() async {
+    if (!mounted) return;
+    final scope = AppScope.of(context);
+    if (scope.presentation.pose == AvatarPose.speaking) {
+      await stopSpeaking(scope.phone, scope.presentation);
+      if (!mounted) return;
+    }
+    // The mic can't be shared: pause detection while we record.
+    await _wakeWord?.pause();
+    scope.presentation.applyPose(AvatarPose.listening);
+    scope.presentation.applyStatus('Listening…');
+    try {
+      if (!scope.service.isRegistered) {
+        _needMuse();
+        return;
+      }
+      // 10s gives time for a full spoken command after the keyword.
+      final wav = await scope.phone.recordWav(10);
+      if (!mounted) return;
+      final id = scope.chat.addSending('Voice note');
+      final result = await scope.service.sendChat('🎤 Voice note', null, [
+        ChatAttachment(
+          mimeType: 'audio/wav',
+          filename: 'voice_note.wav',
+          bytes: wav,
+        ),
+      ]);
+      if (!mounted) return;
+      if (result['ok'] == true) {
+        scope.chat.markSent(id);
+      } else {
+        final error = result['error'];
+        scope.chat.markFailed(
+          id,
+          error is String && error.isNotEmpty ? error : 'send failed',
+        );
+      }
+    } on PhoneActionException catch (e) {
+      if (!mounted) return;
+      scope.presentation.applyPose(AvatarPose.idle);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (!mounted) return;
+      scope.presentation.applyPose(AvatarPose.idle);
+    } finally {
+      if (mounted) scope.presentation.applyPose(AvatarPose.idle);
+      await _wakeWord?.resume();
+    }
   }
 
   void _needMuse() {
@@ -480,13 +712,17 @@ class _CharacterState extends State<_Character> {
       final wav = await scope.phone.stopRecording();
       if (!mounted) return;
       final id = scope.chat.addSending('Voice note');
-      final result = await scope.service.sendChat('\U0001f3a4 Voice note', null, [
-        ChatAttachment(
-          mimeType: 'audio/wav',
-          filename: 'voice_note.wav',
-          bytes: wav,
-        ),
-      ]);
+      final result = await scope.service.sendChat(
+        '\u{1F3A4} Voice note',
+        null,
+        [
+          ChatAttachment(
+            mimeType: 'audio/wav',
+            filename: 'voice_note.wav',
+            bytes: wav,
+          ),
+        ],
+      );
       if (!mounted) return;
       if (result['ok'] == true) {
         scope.chat.markSent(id);
@@ -591,6 +827,19 @@ class _CharacterState extends State<_Character> {
                       },
                     ),
                   ),
+                Positioned(
+                  left: 8,
+                  right: 8,
+                  bottom: 4,
+                  child: ListenableBuilder(
+                    listenable: ChoiceCardStore.instance,
+                    builder: (context, _) {
+                      final card = ChoiceCardStore.instance.current;
+                      if (card == null) return const SizedBox.shrink();
+                      return _ChoiceCardOverlay(card: card);
+                    },
+                  ),
+                ),
               ],
             ),
           ),
@@ -606,6 +855,70 @@ class _CharacterState extends State<_Character> {
                   color: museMist.withValues(alpha: 0.88),
                 ),
               ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Interactive agent card floating over the stage: title, text, and up
+/// to 4 buttons. Tapping records the choice in [ChoiceCardStore] (the
+/// agent reads it back with display.card_status); X dismisses.
+class _ChoiceCardOverlay extends StatelessWidget {
+  const _ChoiceCardOverlay({required this.card});
+
+  final ChoiceCard card;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return MuseBubble(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  card.title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Dismiss',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: ChoiceCardStore.instance.clear,
+              ),
+            ],
+          ),
+          if (card.text.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                card.text,
+                style: theme.textTheme.bodyMedium,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          if (card.buttons.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final button in card.buttons)
+                  FilledButton.tonal(
+                    onPressed: () => ChoiceCardStore.instance.choose(button.id),
+                    child: Text(button.label),
+                  ),
+              ],
             ),
         ],
       ),
@@ -632,6 +945,8 @@ class _StatusLines extends StatelessWidget {
               Text(
                 line,
                 textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyLarge?.copyWith(
                   color: const Color(0xFF000000 | avatarCaptionRgb),
                   fontWeight: FontWeight.w600,
@@ -645,8 +960,16 @@ class _StatusLines extends StatelessWidget {
   }
 }
 
-class _BottomBar extends StatelessWidget {
-  const _BottomBar({required this.state, required this.detail}) : super();
+/// Slim connection status pill for the Home tab. The old _BottomBar
+/// navigation buttons (chat, settings) moved to the tab bar and
+/// "say it again" moved to the Chat tab app bar; this keeps only
+/// the status bubble and the contextual Pair button.
+class _ConnectionStatus extends StatelessWidget {
+  const _ConnectionStatus({
+    super.key,
+    required this.state,
+    required this.detail,
+  });
 
   final ConnectionState state;
   final String detail;
@@ -658,29 +981,26 @@ class _BottomBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Expanded(
-            child: MuseBubble(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  _StatusDot(state: state),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      status,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
+          MuseBubble(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _StatusDot(state: state),
+                const SizedBox(width: 8),
+                Text(
+                  status,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
                   ),
-                ],
-              ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 8),
           if (state == ConnectionState.unpaired)
             IconButton(
               tooltip: 'Pair',
@@ -689,61 +1009,9 @@ class _BottomBar extends StatelessWidget {
               ),
               icon: const Icon(Icons.bluetooth, size: 20),
             ),
-          IconButton(
-            tooltip: 'Say it again',
-            onPressed: () => _repeatLast(context),
-            icon: const Icon(Icons.replay),
-          ),
-          IconButton(
-            tooltip: 'Message',
-            icon: const Icon(Icons.chat_bubble_outline),
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute<void>(builder: (_) => const ChatScreen())),
-          ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () {
-              final scope = AppScope.of(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                    builder: (_) => SettingsScreen(
-                          onSendChat: (msg, attachments) =>
-                              scope.service.sendChat(msg, null, attachments),
-                        )),
-              );
-            },
-          ),
         ],
       ),
     );
-  }
-
-  Future<void> _repeatLast(BuildContext context) async {
-    final scope = AppScope.of(context);
-    final reply = scope.chat.lastReply;
-    final source = (reply != null && reply.trim().isNotEmpty)
-        ? reply
-        : scope.presentation.statusText;
-    final spoken = speakableReply(source);
-    if (spoken.isEmpty || spoken == 'Listening…') {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Nothing to say yet.')));
-      return;
-    }
-    try {
-      await scope.phone.run('phone.volume', {
-        'level': scope.presentation.settings.speechVolume,
-      });
-      await scope.phone.speak(spoken);
-    } on PhoneActionException catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(e.message)));
-    }
   }
 }
 

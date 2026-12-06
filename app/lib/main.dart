@@ -23,12 +23,20 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:muse_companion/app/approval_notifications.dart';
+import 'package:muse_companion/app/approval_service.dart';
+import 'package:muse_companion/app/agent_status.dart';
+import 'package:muse_companion/app/event_bus.dart';
+import 'package:muse_companion/app/activity_log.dart';
 import 'package:muse_companion/app/avatar_motion.dart';
 import 'package:muse_companion/app/ble_peripheral.dart';
 import 'package:muse_companion/app/captions.dart';
 import 'package:muse_companion/app/chat.dart';
+import 'package:muse_companion/app/choice_cards.dart';
 import 'package:muse_companion/app/companion_platform.dart';
+import 'package:muse_companion/app/home_integrations.dart';
 import 'package:muse_companion/app/foreground.dart';
+import 'package:muse_companion/app/live_mode.dart';
 import 'package:muse_companion/app/model.dart';
 import 'package:muse_companion/app/phone_bridge.dart';
 import 'package:muse_companion/app/storage.dart';
@@ -37,7 +45,9 @@ import 'package:muse_companion/src/gadget/phone_actions.dart';
 import 'package:muse_companion/src/gadget/commands.dart';
 import 'package:muse_companion/src/gadget/service.dart';
 
+import 'ui/approval_prompt.dart';
 import 'ui/companion_screen.dart';
+import 'ui/home_tabs.dart';
 import 'ui/muse_theme.dart';
 import 'ui/scope.dart';
 
@@ -62,6 +72,12 @@ Future<void> main() async {
   initLinkService();
 
   final settings = await SettingsStore.init();
+  // Approval plumbing (additive): notification fallback for approval
+  // requests while the app is backgrounded, and persisted "always allow"
+  // decisions. The foregrounded in-app dialog path is unchanged.
+  ApprovalService.instance.notificationSink = ApprovalNotifications.instance;
+  unawaited(ApprovalNotifications.instance.attach());
+  ApprovalService.instance.allowanceStore = settings.approvalAllowances();
   final identity = await PersistentIdentity.loadOrCreate(
     const FlutterSecureStorage(),
   );
@@ -135,6 +151,30 @@ Future<void> main() async {
     // ignore: unawaited_futures
     syncUsbToggles();
   });
+  // Master voice killswitch: no TTS anywhere when Speak replies is off.
+  // (2026-10-04: bulletproof fix for voice bypassing the setting)
+  void syncSpeakEnabled() {
+    PhoneBridge.speakEnabled = presentation.settings.speakReplies;
+  }
+
+  syncSpeakEnabled();
+  settings.addListener(syncSpeakEnabled);
+  // Voice provider routing: Android TTS is the default; OpenRouter is
+  // opt-in and only used when a key is saved in secure storage.
+  Future<void> syncVoiceProvider() async {
+    final voice = presentation.settings;
+    PhoneBridge.voiceProvider = voice.voiceProvider;
+    PhoneBridge.openRouterModel = voice.openRouterModel;
+    PhoneBridge.openRouterVoice = voice.openRouterVoice;
+    PhoneBridge.localTtsBase = voice.localTtsBase;
+    PhoneBridge.openRouterApiKey = await const OpenRouterKeyStore().load();
+  }
+
+  await syncVoiceProvider();
+  settings.addListener(() {
+    // ignore: unawaited_futures
+    syncVoiceProvider();
+  });
   final executor = CompanionExecutor(
     display: display,
     health: health,
@@ -150,6 +190,22 @@ Future<void> main() async {
     lmStudioAgentModel: () => presentation.settings.lmStudioAgentModel,
     systemOneEnabled: () => presentation.settings.systemOneEnabled,
     systemOneUrl: () => presentation.settings.systemOneUrl,
+    speakReplies: () => presentation.settings.speakReplies,
+    homeConfig: () async {
+      const secrets = HomeSecretsStore();
+      final s = presentation.settings;
+      return HomeIntegrationConfig(
+        homeEnabled: s.homeAssistantEnabled,
+        homeBaseUrl: s.homeAssistantBaseUrl,
+        homeToken: await secrets.loadHomeAssistantToken() ?? '',
+        mqttEnabled: s.mqttEnabled,
+        mqttHost: s.mqttHost,
+        mqttPort: s.mqttPort,
+        mqttUsername: s.mqttUsername,
+        mqttPassword: await secrets.loadMqttPassword() ?? '',
+        mqttTopicPrefix: s.mqttTopicPrefix,
+      );
+    },
   );
 
   final screen = _screenSize();
@@ -171,13 +227,44 @@ Future<void> main() async {
     introSent: settings.loadIntroSent(),
     persistIntro: settings.saveIntroSent,
     onCharacterUrl: (url) async {
-      await executor.run('display.draw_url', {'url': url}, null);
+      final result = await executor.run('display.draw_url', {'url': url}, null);
+      return result['ok'] == true;
     },
   );
   poster.bind(service);
   final chat = ChatHistory();
   service.onChatEvent.listen((event) {
     chat.applyServerEvent(event.event, event.payload);
+  });
+  // Server-pushed display cards finally have a stage: show them as
+  // button-less choice cards (previously the stream had no subscriber).
+  service.onDisplayCard.listen((card) {
+    try {
+      ChoiceCardStore.instance.show(
+        title: card.title,
+        text: card.body,
+        ttlSeconds: card.ttl.inSeconds,
+      );
+    } catch (_) {
+      // A bad server card must never break the link loop.
+    }
+  });
+  // Server-sent working status drives the agent status line in chat.
+  // While a local phone tool runs, its descriptive toolLabel ("Taking a
+  // photo…") wins over the server's generic text: the phone knows exactly
+  // what it is doing, the server only knows it asked for a tool.
+  var localToolActive = false;
+  EventBus.instance.stream.listen((event) {
+    if (event.kind == AppEventKind.toolCall) localToolActive = true;
+    if (event.kind == AppEventKind.toolResult) localToolActive = false;
+  });
+  service.onWorkingStatus.listen((text) {
+    if (localToolActive) return;
+    if (text.isEmpty) {
+      AgentStatusBus.instance.ready();
+    } else {
+      AgentStatusBus.instance.working(text);
+    }
   });
   // The on-screen Muse gadgets put the reply under the character while
   // it streams, then speak a short form of it. The full text stays in chat.
@@ -210,6 +297,11 @@ Future<void> main() async {
     if (caption.isNotEmpty) presentation.applyStatus(caption);
   };
   chat.onAssistantDone = (text) {
+    // A live (hands-free) session owns its turns: it shows the reply text,
+    // speaks it itself, then re-opens the mic. Letting the normal path run
+    // too would double-speak and fight the loop.
+    final live = LiveModeController.active;
+    if (live != null && live.deliverReply(text)) return;
     final image = httpsImageUrlInReply(text);
     if (image != null) {
       final host = Uri.tryParse(image)?.host;
@@ -244,6 +336,8 @@ Future<void> main() async {
     // diagnosable from logcat (the ring buffer feeds Diagnostics too).
     logger: (message) => debugPrint('[ble-setup] $message'),
   );
+
+  ActivityLog.instance.add(ActivityKind.system, 'App started');
 
   runApp(
     MuseCompanionApp(
@@ -332,9 +426,9 @@ class _AutoCaptureScheduler {
     required SettingsStore settings,
     required PhoneBridge phone,
     required _ChatPoster poster,
-  })  : _settings = settings,
-        _phone = phone,
-        _poster = poster;
+  }) : _settings = settings,
+       _phone = phone,
+       _poster = poster;
 
   final SettingsStore _settings;
   final PhoneBridge _phone;
@@ -367,12 +461,17 @@ class _AutoCaptureScheduler {
           '${now.year}-${_two(now.month)}-${_two(now.day)} '
           '${_two(now.hour)}:${_two(now.minute)}';
       final message = 'Auto-capture $stamp (${s.cameraFacing} camera)';
-      // TODO: ADB info was sending as empty voice notes instead of text.
-      // Disabled until the sendChat routing is fixed.
-      await _poster.send(
-        message,
-        [ChatAttachment(mimeType: 'image/jpeg', filename: 'auto-capture.jpg', bytes: jpeg)],
-      );
+      // Auto-capture is opt-in (Settings, default off). An older build
+      // routed this caption as an empty voice note instead of text; the
+      // send below posts it as a normal chat message with the JPEG
+      // attached.
+      await _poster.send(message, [
+        ChatAttachment(
+          mimeType: 'image/jpeg',
+          filename: 'auto-capture.jpg',
+          bytes: jpeg,
+        ),
+      ]);
       debugPrint('[muse] auto-capture posted');
     } catch (e) {
       debugPrint('[muse] auto-capture failed: $e');
@@ -573,7 +672,7 @@ class _MuseCompanionAppState extends State<MuseCompanionApp>
               child: child ?? const SizedBox.shrink(),
             );
           },
-          home: const CompanionScreen(),
+          home: const ApprovalPromptListener(child: HomeTabs()),
         ),
       ),
     );

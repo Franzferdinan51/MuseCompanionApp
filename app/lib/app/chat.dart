@@ -20,9 +20,10 @@
 // this class never touches the network itself.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 /// Delivery state of one message.
-enum ChatStatus { sending, sent, failed }
+enum ChatStatus { sending, sent, failed, queued }
 
 /// Who wrote the bubble.
 enum ChatRole { user, assistant }
@@ -37,6 +38,12 @@ class ChatMessage {
     this.role = ChatRole.user,
     this.streaming = false,
     this.serverId,
+    this.attachmentBytes,
+    this.attachmentMime,
+    this.attachmentName,
+    this.canvasDocId,
+    this.canvasTitle,
+    this.canvasUpdated = false,
   });
 
   final int id;
@@ -49,6 +56,32 @@ class ChatMessage {
 
   /// Muse message id, so streamed deltas land on the same bubble.
   String? serverId;
+
+  /// Optional attachment sent with this message (voice note WAV or photo
+  /// JPEG). Stored on the message so bubbles can render playback/thumbnails
+  /// without re-fetching.
+  final Uint8List? attachmentBytes;
+  final String? attachmentMime;
+  final String? attachmentName;
+
+  /// Set when this message is a tappable canvas document card: the
+  /// document id to open on the Canvas screen.
+  final String? canvasDocId;
+
+  /// Title shown on the canvas card.
+  final String? canvasTitle;
+
+  /// True when the card represents an update to an existing document
+  /// (vs. a newly created one).
+  final bool canvasUpdated;
+
+  /// True when this message carries an audio attachment.
+  bool get hasAudio =>
+      attachmentBytes != null && (attachmentMime ?? '').startsWith('audio/');
+
+  /// True when this message carries an image attachment.
+  bool get hasImage =>
+      attachmentBytes != null && (attachmentMime ?? '').startsWith('image/');
 }
 
 /// Session-scoped outgoing messages, oldest first, bounded in memory.
@@ -91,12 +124,20 @@ class ChatHistory {
   List<ChatMessage> get messages => List.unmodifiable(_messages);
 
   /// Record a message about to be sent; returns its id.
-  int addSending(String text) {
+  int addSending(
+    String text, {
+    Uint8List? attachmentBytes,
+    String? attachmentMime,
+    String? attachmentName,
+  }) {
     final message = ChatMessage(
       id: _nextId++,
       text: text,
       sentAt: DateTime.now(),
       status: ChatStatus.sending,
+      attachmentBytes: attachmentBytes,
+      attachmentMime: attachmentMime,
+      attachmentName: attachmentName,
     );
     _messages.add(message);
     _trim();
@@ -125,6 +166,33 @@ class ChatHistory {
     }
   }
 
+  /// Post a tappable canvas document card as an assistant message. The
+  /// bubble renders the card; tapping opens the document on the Canvas
+  /// screen. [updated] marks an update to an existing document vs. a
+  /// fresh creation.
+  void addCanvasCard({
+    required String docId,
+    required String title,
+    bool updated = false,
+  }) {
+    _messages.add(
+      ChatMessage(
+        id: _nextId++,
+        text: updated
+            ? 'Updated canvas document: $title'
+            : 'Canvas document: $title',
+        sentAt: DateTime.now(),
+        status: ChatStatus.sent,
+        role: ChatRole.assistant,
+        canvasDocId: docId,
+        canvasTitle: title,
+        canvasUpdated: updated,
+      ),
+    );
+    _trim();
+    _emit();
+  }
+
   /// Mark [id] delivered.
   void markSent(int id) {
     final message = _find(id);
@@ -143,6 +211,16 @@ class ChatHistory {
     _emit();
   }
 
+  /// Queue [id] for the offline outbox: the send failed and the
+  /// message waits in the outbox for the next flush. Keeps its place.
+  void markQueued(int id, String error) {
+    final message = _find(id);
+    if (message == null) return;
+    message.status = ChatStatus.queued;
+    message.error = error;
+    _emit();
+  }
+
   /// Retry a failed message: back to `sending`, keeps its place.
   void markRetrying(int id) {
     final message = _find(id);
@@ -150,6 +228,52 @@ class ChatHistory {
     message.status = ChatStatus.sending;
     message.error = '';
     _emit();
+  }
+
+  /// Remove a message (long-press delete). Returns true when removed.
+  bool deleteMessage(int id) {
+    final index = _messages.indexWhere((m) => m.id == id);
+    if (index < 0) return false;
+    _messages.removeAt(index);
+    _emit();
+    return true;
+  }
+
+  /// Find a message by id, or null.
+  ChatMessage? find(int id) => _find(id);
+
+  /// Restore one persisted message (used by ChatStore). The id is
+  /// reassigned so it cannot collide with live messages.
+  void restoreMessage(ChatMessage message) {
+    _messages.add(
+      ChatMessage(
+        id: _nextId++,
+        text: message.text,
+        sentAt: message.sentAt,
+        status: message.status == ChatStatus.sending
+            ? ChatStatus.sent
+            : message.status,
+        role: message.role,
+        canvasDocId: message.canvasDocId,
+        canvasTitle: message.canvasTitle,
+        canvasUpdated: message.canvasUpdated,
+      ),
+    );
+    _trim();
+    _emit();
+  }
+
+  /// Remove all messages (clear-history action).
+  void clearAll() {
+    _messages.clear();
+    _emit();
+  }
+
+  /// Case-insensitive text search over message bodies.
+  List<ChatMessage> search(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    return _messages.where((m) => m.text.toLowerCase().contains(q)).toList();
   }
 
   /// Fold one `/chat/subscribe` event into the history.

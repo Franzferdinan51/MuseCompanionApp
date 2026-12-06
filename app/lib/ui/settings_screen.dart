@@ -23,31 +23,40 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../app/wake_word.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app/foreground.dart';
 import '../app/lmstudio_client.dart';
 import '../app/model.dart';
 import '../app/phone_bridge.dart';
+import '../app/openrouter_tts.dart';
+import '../app/storage.dart';
 import '../src/gadget/phone_actions.dart';
 import '../src/gadget/service.dart';
 import '../src/gadget/chat_events.dart';
 import 'dashboard_screen.dart';
 import 'diagnostics_screen.dart';
+import 'memory_screen.dart';
 import 'muse_theme.dart';
 import 'pairing_screen.dart';
 import 'scope.dart';
+import '../app/approval_service.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.onSendChat});
+  const SettingsScreen({super.key, this.onSendChat, this.onBack});
 
   /// Callback to post a message to the Muse chat.
   final Future<Map<String, Object?>> Function(String, List<ChatAttachment>)?
       onSendChat;
+
+  /// Back navigation for the detail-page pattern (dock is hidden here).
+  final VoidCallback? onBack;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -72,6 +81,30 @@ class _SettingsScreenState extends State<SettingsScreen>
   int _voiceLookupGeneration = 0;
   Timer? _voiceLookup;
   String? _adbInfoStatus;
+  String _wakeStatus = 'Off.';
+
+  // OpenRouter voice (opt-in cloud TTS for testing). The Android TTS path
+  // above is untouched; these controls only configure the alternative.
+  final TextEditingController _openRouterModelController =
+      TextEditingController();
+  final TextEditingController _openRouterKeyController =
+      TextEditingController();
+  final TextEditingController _openRouterVoiceController =
+      TextEditingController();
+  final TextEditingController _haUrlController = TextEditingController();
+  final TextEditingController _mqttHostController = TextEditingController();
+  final TextEditingController _mqttPortController = TextEditingController();
+  final TextEditingController _mqttUserController = TextEditingController();
+  final TextEditingController _mqttPrefixController = TextEditingController();
+  bool _homeArmed = false;
+  bool _haTokenSaved = false;
+  bool _mqttPasswordSaved = false;
+  bool _obscureOpenRouterKey = true;
+  bool _openRouterKeySaved = false;
+  bool _openRouterArmed = false;
+  bool _testingOpenRouter = false;
+  String? _openRouterTestResult;
+  OpenRouterTts? _openRouterTestTts;
 
   @override
   void initState() {
@@ -94,12 +127,49 @@ class _SettingsScreenState extends State<SettingsScreen>
     super.didChangeDependencies();
     final scope = AppScope.of(context);
     _settings = scope.settings.loadSettings();
+    if (!_homeArmed) {
+      _homeArmed = true;
+      _haUrlController.text = _settings.homeAssistantBaseUrl;
+      _mqttHostController.text = _settings.mqttHost;
+      _mqttPortController.text = _settings.mqttPort.toString();
+      _mqttUserController.text = _settings.mqttUsername;
+      _mqttPrefixController.text = _settings.mqttTopicPrefix;
+      const HomeSecretsStore().loadHomeAssistantToken().then((saved) {
+        if (mounted) {
+          setState(
+            () => _haTokenSaved = saved != null && saved.isNotEmpty,
+          );
+        }
+      }).catchError((_) {});
+      const HomeSecretsStore().loadMqttPassword().then((saved) {
+        if (mounted) {
+          setState(
+            () => _mqttPasswordSaved = saved != null && saved.isNotEmpty,
+          );
+        }
+      }).catchError((_) {});
+    }
+    if (!_openRouterArmed) {
+      _openRouterArmed = true;
+      _openRouterModelController.text = _settings.openRouterModel;
+      _openRouterVoiceController.text = _settings.openRouterVoice;
+      // Never fill the key field with the saved key; show saved/not-saved
+      // state instead.
+      const OpenRouterKeyStore().load().then((saved) {
+        if (mounted) {
+          setState(
+            () => _openRouterKeySaved = saved != null && saved.isNotEmpty,
+          );
+        }
+      }).catchError((_) {});
+    }
     _connectionSub?.cancel();
     _connection = scope.service.connectionState;
     _connectionSub = scope.service.onStateChanged.listen((state) {
       if (mounted) setState(() => _connection = state);
     });
     _refreshServiceState();
+    _refreshWakeStatus();
     scope.sdkTokens
         .load()
         .then((saved) {
@@ -165,6 +235,69 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _refreshServiceState() async {
     final running = await isLinkServiceRunning();
     if (mounted) setState(() => _serviceRunning = running);
+  }
+
+  /// Generic obscured secret dialog for the Home section: pre-fills from
+  /// secure storage, saves (or clears when empty) through [save].
+  Future<void> _editHomeSecret({
+    required String title,
+    required String label,
+    required bool saved,
+    required Future<String?> Function() load,
+    required Future<void> Function(String value) save,
+  }) async {
+    String initial = '';
+    try {
+      initial = await load() ?? '';
+    } catch (_) {
+      initial = '';
+    }
+    if (!mounted) return;
+    final controller = TextEditingController(text: initial);
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              saved
+                  ? 'A value is saved (never shown). Enter a new one to '
+                      'replace it, or empty to clear.'
+                  : 'Stored in encrypted storage. Empty clears it.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              enableSuggestions: false,
+              autocorrect: false,
+              decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                labelText: label,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null || !mounted) return;
+    try {
+      await save(result);
+    } catch (_) {}
   }
 
   Future<void> _editSdkToken() async {
@@ -256,6 +389,15 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   void dispose() {
+    _openRouterModelController.dispose();
+    _openRouterKeyController.dispose();
+    _openRouterVoiceController.dispose();
+    _haUrlController.dispose();
+    _mqttHostController.dispose();
+    _mqttPortController.dispose();
+    _mqttUserController.dispose();
+    _mqttPrefixController.dispose();
+    _openRouterTestTts?.dispose();
     _voiceLookup?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _connectionSub?.cancel();
@@ -312,10 +454,111 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  /// Save the typed API key to encrypted storage (or delete it when
+  /// the field is empty). Updates the PhoneBridge routing immediately.
+  Future<void> _saveOpenRouterKey() async {
+    final key = _openRouterKeyController.text.trim();
+    const store = OpenRouterKeyStore();
+    if (key.isEmpty) {
+      await store.delete();
+    } else {
+      await store.save(key);
+    }
+    PhoneBridge.openRouterApiKey = key.isEmpty ? null : key;
+    if (!mounted) return;
+    setState(() {
+      _openRouterKeySaved = key.isNotEmpty;
+      _openRouterKeyController.clear();
+      _openRouterTestResult = key.isEmpty ? 'API key removed.' : null;
+    });
+  }
+
+  /// Speak a short phrase through the configured voice settings so
+  /// the user can verify the model works.
+  Future<void> _testOpenRouterVoice() async {
+    if (_testingOpenRouter) return;
+    final typedModel = _openRouterModelController.text.trim();
+    final model =
+        typedModel.isNotEmpty ? typedModel : _settings.openRouterModel;
+    final typedKey = _openRouterKeyController.text.trim();
+    final key = typedKey.isNotEmpty
+        ? typedKey
+        : await const OpenRouterKeyStore().load() ?? '';
+    if (key.isEmpty && !isLocalTtsModel(model)) {
+      setState(() => _openRouterTestResult = 'Save an API key first.');
+      return;
+    }
+    setState(() {
+      _testingOpenRouter = true;
+      _openRouterTestResult = null;
+    });
+    try {
+      _openRouterTestTts = OpenRouterTts();
+      await _openRouterTestTts!.synthesizeAndPlay(
+        text: 'This is a test of the selected voice.',
+        apiKey: key,
+        model: model,
+        voice: _openRouterVoiceController.text.trim(),
+        localBase: _settings.localTtsBase,
+      );
+      if (mounted) {
+        setState(() => _openRouterTestResult = 'Voice test played.');
+      }
+    } on OpenRouterTtsException catch (e) {
+      if (mounted) setState(() => _openRouterTestResult = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _openRouterTestResult = 'Voice test failed.');
+      }
+    } finally {
+      await _openRouterTestTts?.dispose();
+      _openRouterTestTts = null;
+      if (mounted) setState(() => _testingOpenRouter = false);
+    }
+  }
+
+  /// Recompute the wake-word status line from settings + device state.
+  Future<void> _refreshWakeStatus() async {
+    String status;
+    if (!_settings.wakeWordEnabled) {
+      status = 'Off.';
+    } else if (!await Permission.microphone.isGranted) {
+      status = 'Microphone permission not granted.';
+    } else {
+      status = 'Ready — listening for "$wakeWordUiLabel" on the companion screen.';
+    }
+    if (!mounted) return;
+    setState(() => _wakeStatus = status);
+  }
+
+  Future<void> _commitWake(CompanionSettings next) async {
+    await _commit(next);
+    await _refreshWakeStatus();
+  }
+
+  Future<void> _requestWakeMic() async {
+    final status = await Permission.microphone.request();
+    if (!mounted) return;
+    if (!status.isGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Microphone permission is required for wake word detection.',
+          ),
+        ),
+      );
+    }
+    await _refreshWakeStatus();
+  }
+
   Future<void> _commit(CompanionSettings next) async {
     final scope = AppScope.of(context);
-    await scope.settings.saveSettings(next);
+    // In-memory first: settings listeners (e.g. syncSpeakEnabled in main.dart)
+    // read presentation.settings, so it must be fresh before saveSettings
+    // fires its notifications. (2026-10-04: fixed speak toggle not restoring
+    // voice - the listener was reading the stale pre-toggle value.)
     scope.presentation.applySettings(next);
+    await scope.settings.saveSettings(next);
     if (!mounted) return;
     setState(() => _settings = next);
   }
@@ -487,9 +730,14 @@ class _SettingsScreenState extends State<SettingsScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return MusePage(
-      appBar: AppBar(title: const Text('Companion Settings')),
+      appBar: AppBar(
+        title: const Text('Companion Settings'),
+        leading: widget.onBack == null
+            ? null
+            : BackButton(onPressed: widget.onBack),
+      ),
       body: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
         children: [
           _PairingCard(
             connection: _connection,
@@ -599,7 +847,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: Row(
               children: [
                 Icon(
-                  Icons.monitor_heart_outlined,
+                  Icons.bug_report_outlined,
                   color: Theme.of(context).colorScheme.primary,
                 ),
                 const SizedBox(width: 12),
@@ -610,6 +858,33 @@ class _SettingsScreenState extends State<SettingsScreen>
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const DiagnosticsScreen(),
+                    ),
+                  ),
+                  child: const Text('Open'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SettingCard(
+            title: 'Agent memory',
+            child: Row(
+              children: [
+                Icon(
+                  Icons.psychology_outlined,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Text(
+                    'Facts the on-device agent remembers about you, '
+                    'stored only on this phone',
+                  ),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const MemoryScreen(),
                     ),
                   ),
                   child: const Text('Open'),
@@ -740,6 +1015,285 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
           const SizedBox(height: 16),
           _SettingCard(
+            title: 'Voice provider',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Android TTS is the default and stays as-is. OpenRouter '
+                  '(cloud) and the Mac local engines are opt-in voices.',
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'android',
+                      label: Text('Android TTS'),
+                      icon: Icon(Icons.smartphone_outlined),
+                    ),
+                    ButtonSegment(
+                      value: 'fish',
+                      label: Text('Fish (free)'),
+                      icon: Icon(Icons.cloud_outlined),
+                    ),
+                    ButtonSegment(
+                      value: 'drama3',
+                      label: Text('Drama 3 (local)'),
+                      icon: Icon(Icons.home_outlined),
+                    ),
+                    ButtonSegment(
+                      value: 'qwen3',
+                      label: Text('Qwen3 (local)'),
+                      icon: Icon(Icons.bolt_outlined),
+                    ),
+                  ],
+                  selected: {
+                    _settings.voiceProvider == 'android'
+                        ? 'android'
+                        : isDramaTtsModel(_settings.openRouterModel)
+                            ? 'drama3'
+                            : _settings.openRouterModel == kQwen3Model
+                                ? 'qwen3'
+                                : 'fish',
+                  },
+                  onSelectionChanged: (next) {
+                    final pick = next.first;
+                    if (pick == 'android') {
+                      _commit(_settings.copyWith(voiceProvider: 'android'));
+                      return;
+                    }
+                    final model = pick == 'drama3'
+                        ? kDrama3Model
+                        : pick == 'qwen3'
+                            ? kQwen3Model
+                            : kFishAudioFreeModel;
+                    _openRouterModelController.text = model;
+                    _commit(
+                      _settings.copyWith(
+                        voiceProvider: 'openrouter',
+                        openRouterModel: model,
+                      ),
+                    );
+                  },
+                ),
+                if (_settings.voiceProvider == 'openrouter') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _openRouterModelController,
+                    decoration: const InputDecoration(
+                      labelText: 'Model',
+                      hintText: 'fish-audio/s2.1-pro-free:free',
+                      helperText: 'OpenRouter changes free models often - '
+                          'update this when they do.',
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(openRouterModel: v.trim()),
+                    ),
+                  ),
+                  if (isLocalTtsModel(_settings.openRouterModel)) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: _settings.localTtsBase,
+                      decoration: const InputDecoration(
+                        labelText: 'Local TTS server (Mac)',
+                        hintText: 'http://192.168.1.96:8799',
+                        helperText: 'Drama 3 and Qwen3 run on the Mac. '
+                            'No API key needed.',
+                      ),
+                      keyboardType: TextInputType.url,
+                      onChanged: (v) => _commit(
+                        _settings.copyWith(localTtsBase: v.trim()),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _openRouterKeyController,
+                    obscureText: _obscureOpenRouterKey,
+                    decoration: InputDecoration(
+                      labelText: 'API key',
+                      hintText: _openRouterKeySaved
+                          ? 'Key saved - paste a new one to replace it'
+                          : 'Paste your OpenRouter API key',
+                      helperText: _openRouterKeySaved
+                          ? 'A key is saved in secure storage.'
+                          : 'Stored encrypted on this phone, never logged.',
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              _obscureOpenRouterKey
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                            tooltip: _obscureOpenRouterKey
+                                ? 'Show key'
+                                : 'Hide key',
+                            onPressed: () => setState(
+                              () => _obscureOpenRouterKey =
+                                  !_obscureOpenRouterKey,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.save_outlined),
+                            tooltip: 'Save key',
+                            onPressed: _saveOpenRouterKey,
+                          ),
+                        ],
+                      ),
+                    ),
+                    onSubmitted: (_) => _saveOpenRouterKey(),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Default voice'),
+                        selected: _settings.openRouterVoice.isEmpty,
+                        onSelected: (_) {
+                          _openRouterVoiceController.text = '';
+                          _commit(
+                            _settings.copyWith(openRouterVoice: ''),
+                          );
+                        },
+                      ),
+                      for (final preset in kFishVoicePresets.entries)
+                        ChoiceChip(
+                          label: Text(preset.key),
+                          selected:
+                              _settings.openRouterVoice == preset.value,
+                          onSelected: (_) {
+                            _openRouterVoiceController.text = preset.value;
+                            _commit(
+                              _settings.copyWith(
+                                openRouterVoice: preset.value,
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _openRouterVoiceController,
+                    decoration: const InputDecoration(
+                      labelText: 'Voice id (optional)',
+                      hintText: 'Fish Audio reference id',
+                      helperText:
+                          "Leave empty for the model's default voice.",
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(openRouterVoice: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Fish Audio (free) costs nothing. Drama 3 and Qwen3 '
+                    'run locally on the Mac - no key, no cloud.',
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed:
+                        _testingOpenRouter ? null : _testOpenRouterVoice,
+                    icon: const Icon(Icons.play_arrow_outlined),
+                    label: Text(
+                      _testingOpenRouter ? 'Testing...' : 'Test voice',
+                    ),
+                  ),
+                  if (_openRouterTestResult != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_openRouterTestResult!),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SettingCard(
+            title: 'Wake word',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Say "$wakeWordUiLabel" on the companion screen to start a '
+                  'voice note \u2014 no hands needed. Detection runs on-device '
+                  'via openWakeWord: three tiny TFLite models on 16kHz '
+                  'audio, no account, no cloud, no streaming, no full '
+                  'speech recognition. Audio never leaves your phone.',
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Listen for "$wakeWordLabel"'),
+                  subtitle: const Text(
+                    'Opt-in. Only runs on the companion screen.',
+                  ),
+                  value: _settings.wakeWordEnabled,
+                  onChanged: (v) => _commitWake(
+                    _settings.copyWith(wakeWordEnabled: v),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Keyword'),
+                  subtitle: Text('"$wakeWordUiLabel"'),
+                  trailing: TextButton(
+                    onPressed: _requestWakeMic,
+                    child: const Text('Grant mic'),
+                  ),
+                ),
+                Row(
+                  children: [
+                    const Icon(Icons.tune_outlined),
+                    Expanded(
+                      child: Slider(
+                        value: _settings.wakeWordSensitivity,
+                        min: 0,
+                        max: 1,
+                        divisions: 20,
+                        label:
+                            '${(_settings.wakeWordSensitivity * 100).round()}%',
+                        onChanged: (v) => _commitWake(
+                          _settings.copyWith(wakeWordSensitivity: v),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 44,
+                      child: Text(
+                        '${(_settings.wakeWordSensitivity * 100).round()}%',
+                      ),
+                    ),
+                  ],
+                ),
+                const Text(
+                  'Sensitivity: higher hears more (and false-alarms more).',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Status: $_wakeStatus',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Battery: the mic stays open while the companion screen '
+                  'is in the foreground. openWakeWord is built for this \u2014 '
+                  'three tiny on-device TFLite models, roughly 1\u20133% per '
+                  'hour on most phones. Detection pauses automatically when the app '
+                  'is backgrounded, the screen sleeps, or a voice note '
+                  'records, so the drain is bounded by active screen time. '
+                  'It does not listen on the lock screen.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SettingCard(
             title: 'Camera',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -802,6 +1356,176 @@ class _SettingsScreenState extends State<SettingsScreen>
                     _settings.copyWith(usbSerialEnabled: v),
                   ),
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SettingCard(
+            title: 'Home',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Smart-home integrations for Muse: Home Assistant '
+                  'states and services, MQTT publishes. Both strictly '
+                  'opt-in. Tokens and passwords stay in encrypted '
+                  'storage — commands can never read or change them.',
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Home Assistant'),
+                  subtitle: const Text(
+                    'Read states and call services (needs URL + token)',
+                  ),
+                  value: _settings.homeAssistantEnabled,
+                  onChanged: (v) => _commit(
+                    _settings.copyWith(homeAssistantEnabled: v),
+                  ),
+                ),
+                if (_settings.homeAssistantEnabled) ...[
+                  TextField(
+                    controller: _haUrlController,
+                    keyboardType: TextInputType.url,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Base URL',
+                      hintText: 'http://homeassistant.local:8123',
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(homeAssistantBaseUrl: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      _haTokenSaved
+                          ? 'Token saved — enter a new one to replace it'
+                          : 'Long-lived access token (Profile → Security)',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: () => _editHomeSecret(
+                        title: 'Home Assistant token',
+                        label: 'Long-lived access token',
+                        saved: _haTokenSaved,
+                        load: const HomeSecretsStore().loadHomeAssistantToken,
+                        save: (v) async {
+                          if (v.isEmpty) {
+                            await const HomeSecretsStore()
+                                .deleteHomeAssistantToken();
+                          } else {
+                            await const HomeSecretsStore()
+                                .saveHomeAssistantToken(v);
+                          }
+                          if (mounted) {
+                            setState(() => _haTokenSaved = v.isNotEmpty);
+                          }
+                        },
+                      ),
+                      child: Text(_haTokenSaved ? 'Replace' : 'Set token'),
+                    ),
+                  ),
+                ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('MQTT'),
+                  subtitle: const Text(
+                    'Publish under one topic prefix (needs broker host)',
+                  ),
+                  value: _settings.mqttEnabled,
+                  onChanged: (v) => _commit(
+                    _settings.copyWith(mqttEnabled: v),
+                  ),
+                ),
+                if (_settings.mqttEnabled) ...[
+                  TextField(
+                    controller: _mqttHostController,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Broker host',
+                      hintText: '192.168.1.10',
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(mqttHost: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _mqttPortController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Broker port',
+                      hintText: '1883 (8883 for TLS)',
+                    ),
+                    onSubmitted: (v) {
+                      final port = int.tryParse(v.trim());
+                      if (port == null) return;
+                      _commit(_settings.copyWith(mqttPort: port));
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _mqttUserController,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Username (optional)',
+                      hintText: 'Empty for anonymous',
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(mqttUsername: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _mqttPrefixController,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Topic prefix',
+                      hintText: 'muse/',
+                      helperText:
+                          'Agent publishes stay under this prefix.',
+                    ),
+                    onSubmitted: (v) => _commit(
+                      _settings.copyWith(mqttTopicPrefix: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      _mqttPasswordSaved
+                          ? 'Password saved — enter a new one to replace it'
+                          : 'Broker password (optional)',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: () => _editHomeSecret(
+                        title: 'MQTT password',
+                        label: 'Broker password',
+                        saved: _mqttPasswordSaved,
+                        load: const HomeSecretsStore().loadMqttPassword,
+                        save: (v) async {
+                          if (v.isEmpty) {
+                            await const HomeSecretsStore()
+                                .deleteMqttPassword();
+                          } else {
+                            await const HomeSecretsStore().saveMqttPassword(v);
+                          }
+                          if (mounted) {
+                            setState(
+                              () => _mqttPasswordSaved = v.isNotEmpty,
+                            );
+                          }
+                        },
+                      ),
+                      child: Text(_mqttPasswordSaved ? 'Replace' : 'Set password'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1040,7 +1764,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                       'Calendar',
                       () => _ask(Permission.calendarFullAccess, 'Calendar'),
                     ),
-                    _permitButton('SMS', () => _ask(Permission.sms, 'SMS')),
+                    if (!Platform.isIOS)
+                      _permitButton('SMS', () => _ask(Permission.sms, 'SMS')),
                     _permitButton(
                       'Phone',
                       () => _ask(Permission.phone, 'Phone'),
@@ -1070,6 +1795,29 @@ class _SettingsScreenState extends State<SettingsScreen>
                   value: _settings.allowSendSms,
                   onChanged: (v) =>
                       _commit(_settings.copyWith(allowSendSms: v)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _SettingCard(
+            title: 'Debug',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Trigger a test approval popup to verify the flow works.',
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonal(
+                  onPressed: () {
+                    ApprovalService.instance.requestApproval(
+                      title: 'Allow "take_photo"?',
+                      body:
+                          'The agent wants to take a photo with the rear camera. This is a test prompt.',
+                    );
+                  },
+                  child: const Text('Test approval popup'),
                 ),
               ],
             ),
@@ -1299,6 +2047,7 @@ class _TestLmStudioButtonState extends State<_TestLmStudioButton> {
       phone: const PhoneBridge(),
       usbStorageEnabled: widget.settings.usbStorageEnabled,
       usbSerialEnabled: widget.settings.usbSerialEnabled,
+      speakAllowed: widget.settings.speakReplies,
     );
     final error = await service.testConnection();
     if (!mounted) return;
@@ -1344,7 +2093,10 @@ class _TestLmStudioButtonState extends State<_TestLmStudioButton> {
 ///
 /// - Fetches GET {serverUrl}/v1/models when the settings screen opens and
 ///   whenever [serverUrl] changes (debounced).
-/// - "Auto (server default)" (value '') sends no model id; the server picks.
+/// - "Auto (app picks the best model)" (value '') lets the app resolve the
+///   model deterministically at task time: an agent task prefers a clef
+///   decision model, a chat task prefers a conversational model, else the
+///   first loaded model. No configuration needed.
 /// - Manual refresh button is a backup; auto-fetch is the primary path.
 /// - On fetch failure the last known list is shown with a stale badge;
 ///   with no cached list it falls back to a free-text field.
@@ -1368,8 +2120,6 @@ class _ModelSelector extends StatefulWidget {
 }
 
 class _ModelSelectorState extends State<_ModelSelector> {
-  static const _cacheKey = 'lm_studio_model_list_cache';
-
   List<String> _models = const [];
   bool _loading = true;
   bool _stale = false;
@@ -1413,7 +2163,7 @@ class _ModelSelectorState extends State<_ModelSelector> {
   Future<void> _loadCached() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_cacheKey);
+      final raw = prefs.getString(lmStudioModelListCacheKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
@@ -1436,7 +2186,7 @@ class _ModelSelectorState extends State<_ModelSelector> {
     if (ids.isNotEmpty) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_cacheKey, jsonEncode(ids));
+        await prefs.setString(lmStudioModelListCacheKey, jsonEncode(ids));
       } catch (_) {
         // Cache write failure is non-fatal.
       }
@@ -1466,7 +2216,7 @@ class _ModelSelectorState extends State<_ModelSelector> {
         controller: _textController,
         decoration: InputDecoration(
           labelText: '${widget.label} (optional)',
-          hintText: 'Server unreachable — type the model id manually',
+          hintText: 'Server unreachable — leave blank, the app auto-picks',
           border: const OutlineInputBorder(),
         ),
         onChanged: (v) => widget.onChanged(v.trim()),
@@ -1477,7 +2227,7 @@ class _ModelSelectorState extends State<_ModelSelector> {
     final items = <DropdownMenuItem<String>>[
       const DropdownMenuItem(
         value: '',
-        child: Text('Auto (server default)'),
+        child: Text('Auto (app picks the best model)'),
       ),
     ];
     final known = <String>{''};
@@ -1502,7 +2252,7 @@ class _ModelSelectorState extends State<_ModelSelector> {
           children: [
             Expanded(
               child: DropdownButtonFormField<String>(
-                value: saved,
+                initialValue: saved,
                 decoration: InputDecoration(
                   labelText: widget.label,
                   border: const OutlineInputBorder(),

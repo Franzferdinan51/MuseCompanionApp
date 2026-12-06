@@ -27,6 +27,7 @@ import 'package:muse_companion/src/gadget/identity.dart';
 import 'package:muse_companion/src/gadget/service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'approval_service.dart';
 import 'model.dart';
 
 const String _pairingKey = 'muse_pairing_record';
@@ -78,6 +79,55 @@ class SecureSdkTokenStore {
       _storage.write(key: _sdkTokenKey, value: token);
 
   Future<void> delete() => _storage.delete(key: _sdkTokenKey);
+}
+
+const String _openRouterKeyKey = 'muse_openrouter_api_key';
+
+/// OpenRouter API key for cloud TTS, kept in encrypted storage.
+///
+/// The key is a secret: it lives ONLY here (flutter_secure_storage), never
+/// in SharedPreferences, and is never logged.
+class OpenRouterKeyStore {
+  const OpenRouterKeyStore([this._storage = const FlutterSecureStorage()]);
+
+  final FlutterSecureStorage _storage;
+
+  Future<String?> load() => _storage.read(key: _openRouterKeyKey);
+
+  Future<void> save(String key) =>
+      _storage.write(key: _openRouterKeyKey, value: key);
+
+  Future<void> delete() => _storage.delete(key: _openRouterKeyKey);
+}
+
+const String _homeAssistantTokenKey = 'muse_home_assistant_token';
+const String _mqttPasswordKey = 'muse_mqtt_password';
+
+/// Home-integration secrets: the Home Assistant long-lived token and the
+/// MQTT password. Like the OpenRouter key, these live ONLY in encrypted
+/// storage — never in SharedPreferences, never logged, and never readable
+/// or writable through commands. The user enters them in Settings.
+class HomeSecretsStore {
+  const HomeSecretsStore([this._storage = const FlutterSecureStorage()]);
+
+  final FlutterSecureStorage _storage;
+
+  Future<String?> loadHomeAssistantToken() =>
+      _storage.read(key: _homeAssistantTokenKey);
+
+  Future<void> saveHomeAssistantToken(String token) =>
+      _storage.write(key: _homeAssistantTokenKey, value: token);
+
+  Future<void> deleteHomeAssistantToken() =>
+      _storage.delete(key: _homeAssistantTokenKey);
+
+  Future<String?> loadMqttPassword() =>
+      _storage.read(key: _mqttPasswordKey);
+
+  Future<void> saveMqttPassword(String password) =>
+      _storage.write(key: _mqttPasswordKey, value: password);
+
+  Future<void> deleteMqttPassword() => _storage.delete(key: _mqttPasswordKey);
 }
 
 /// A stable device identity persisted across upgrades and unpairings.
@@ -137,6 +187,23 @@ class SettingsStore {
           _prefs.getBool('${_settingsPrefix}usb_storage_enabled') ?? true,
       'usb_serial_enabled':
           _prefs.getBool('${_settingsPrefix}usb_serial_enabled') ?? true,
+      'home_assistant_enabled':
+          _prefs.getBool('${_settingsPrefix}home_assistant_enabled') ?? false,
+      'home_assistant_base_url':
+          _prefs.getString('${_settingsPrefix}home_assistant_base_url'),
+      'mqtt_enabled':
+          _prefs.getBool('${_settingsPrefix}mqtt_enabled') ?? false,
+      'mqtt_host': _prefs.getString('${_settingsPrefix}mqtt_host'),
+      'mqtt_port': _prefs.getInt('${_settingsPrefix}mqtt_port'),
+      'mqtt_username': _prefs.getString('${_settingsPrefix}mqtt_username'),
+      'mqtt_topic_prefix':
+          _prefs.getString('${_settingsPrefix}mqtt_topic_prefix'),
+      'wake_word_enabled':
+          _prefs.getBool('${_settingsPrefix}wake_word_enabled') ?? false,
+      'wake_word_model':
+          _prefs.getString('${_settingsPrefix}wake_word_model') ?? 'hey_jarvis',
+      'wake_word_sensitivity':
+          _prefs.getDouble('${_settingsPrefix}wake_word_sensitivity') ?? 0.5,
       'lm_studio_enabled':
           _prefs.getBool('${_settingsPrefix}lm_studio_enabled') ?? false,
       'lm_studio_url':
@@ -151,6 +218,14 @@ class SettingsStore {
           _prefs.getBool('${_settingsPrefix}system_one_enabled') ?? false,
       'system_one_url':
           _prefs.getString('${_settingsPrefix}system_one_url'),
+      'voice_provider':
+          _prefs.getString('${_settingsPrefix}voice_provider'),
+      'openrouter_model':
+          _prefs.getString('${_settingsPrefix}openrouter_model'),
+      'openrouter_voice':
+          _prefs.getString('${_settingsPrefix}openrouter_voice'),
+      'local_tts_base':
+          _prefs.getString('${_settingsPrefix}local_tts_base'),
     });
   }
 
@@ -202,6 +277,18 @@ class SettingsStore {
       settings.usbSerialEnabled,
     );
     await _prefs.setBool(
+      '${_settingsPrefix}wake_word_enabled',
+      settings.wakeWordEnabled,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}wake_word_model',
+      settings.wakeWordModel,
+    );
+    await _prefs.setDouble(
+      '${_settingsPrefix}wake_word_sensitivity',
+      settings.wakeWordSensitivity,
+    );
+    await _prefs.setBool(
       '${_settingsPrefix}lm_studio_enabled',
       settings.lmStudioEnabled,
     );
@@ -228,6 +315,50 @@ class SettingsStore {
     await _prefs.setString(
       '${_settingsPrefix}system_one_url',
       settings.systemOneUrl,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}voice_provider',
+      settings.voiceProvider,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}openrouter_model',
+      settings.openRouterModel,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}openrouter_voice',
+      settings.openRouterVoice,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}local_tts_base',
+      settings.localTtsBase,
+    );
+    await _prefs.setBool(
+      '${_settingsPrefix}home_assistant_enabled',
+      settings.homeAssistantEnabled,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}home_assistant_base_url',
+      settings.homeAssistantBaseUrl,
+    );
+    await _prefs.setBool(
+      '${_settingsPrefix}mqtt_enabled',
+      settings.mqttEnabled,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}mqtt_host',
+      settings.mqttHost,
+    );
+    await _prefs.setInt(
+      '${_settingsPrefix}mqtt_port',
+      settings.mqttPort,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}mqtt_username',
+      settings.mqttUsername,
+    );
+    await _prefs.setString(
+      '${_settingsPrefix}mqtt_topic_prefix',
+      settings.mqttTopicPrefix,
     );
     _notifyListeners();
   }
@@ -262,5 +393,46 @@ class SettingsStore {
 
   Future<void> saveIntroSent(bool sent) async {
     await _prefs.setBool(_introKey, sent);
+  }
+
+  /// Persistent "always allow" approval decisions, backed by
+  /// [SharedPrefsAlwaysAllowStore].
+  AlwaysAllowStore approvalAllowances() => SharedPrefsAlwaysAllowStore(_prefs);
+}
+
+const String _alwaysAllowedToolsKey = 'muse_always_allowed_tools';
+
+/// Persists "always allow" approval decisions (tool name set) in
+/// SharedPreferences. Tool names are non-secret preferences, not secrets:
+/// they name capabilities ("take_photo"), never credentials.
+class SharedPrefsAlwaysAllowStore implements AlwaysAllowStore {
+  SharedPrefsAlwaysAllowStore(this._prefs);
+
+  final SharedPreferences _prefs;
+
+  @override
+  Set<String> loadAllowed() {
+    final raw = _prefs.getString(_alwaysAllowedToolsKey);
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final decoded = json.decode(raw);
+      if (decoded is List) {
+        return decoded.whereType<String>().toSet();
+      }
+      return <String>{};
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  @override
+  Future<void> setAllowed(String toolName, bool allowed) async {
+    final current = loadAllowed();
+    if (allowed) {
+      current.add(toolName);
+    } else {
+      current.remove(toolName);
+    }
+    await _prefs.setString(_alwaysAllowedToolsKey, json.encode(current.toList()));
   }
 }
