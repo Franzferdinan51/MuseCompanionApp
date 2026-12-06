@@ -2,7 +2,7 @@ name: muse_companion
 description: "Muse Companion - a full-color Muse gadget companion app for Android (iOS, macOS and Windows to follow)."
 publish_to: 'none'
 
-version: 0.3.0+12
+version: 0.3.1+13
 
 environment:
   sdk: ^3.11.1
@@ -50,7 +50,6 @@ dependencies:
   # OpenRouter TTS playback (plays synthesized MP3 bytes in memory).
   audioplayers: ^6.1.0
   # Rich text in chat bubbles: markdown, code blocks, lists, links.
-  flutter_markdown: ^0.7.7
   # Sandboxed HTML/SVG rendering for canvas documents.
   webview_flutter: ^4.14.1
   # Open tapped links from chat messages in the browser.
@@ -72,6 +71,7 @@ dependencies:
   google_mlkit_text_recognition: ^0.16.0
   google_mlkit_barcode_scanning: ^0.15.0
   mqtt_client: ^10.12.0
+  flutter_markdown_plus: ^1.0.12
 
 dev_dependencies:
   flutter_test:

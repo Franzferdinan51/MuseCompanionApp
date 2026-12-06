@@ -113,10 +113,15 @@ class MusePage extends StatelessWidget {
       appBar: appBar,
       body: DecoratedBox(
         decoration: museBackdrop(),
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.only(top: appBar == null ? 0 : kToolbarHeight),
-            child: body,
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                top: appBar == null ? 0 : kToolbarHeight,
+              ),
+              child: body,
+            ),
           ),
         ),
       ),

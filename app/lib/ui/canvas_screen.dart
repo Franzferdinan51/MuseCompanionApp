@@ -24,7 +24,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -141,10 +141,9 @@ class _CanvasListScreenState extends State<CanvasListScreen> {
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(context).pop((
-                title: titleController.text.trim(),
-                type: type,
-              )),
+              onPressed: () => Navigator.of(
+                context,
+              ).pop((title: titleController.text.trim(), type: type)),
               child: const Text('Create'),
             ),
           ],
@@ -161,9 +160,9 @@ class _CanvasListScreenState extends State<CanvasListScreen> {
         note: 'created in app',
       );
       if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => CanvasScreen(docId: doc.id)),
-      );
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => CanvasScreen(docId: doc.id)));
     } on CanvasStoreException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -192,8 +191,7 @@ class _CanvasListScreenState extends State<CanvasListScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () =>
-                Navigator.of(context).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
             child: const Text('Rename'),
           ),
         ],
@@ -305,14 +303,8 @@ class _CanvasListScreenState extends State<CanvasListScreen> {
                           if (value == 'delete') _delete(meta);
                         },
                         itemBuilder: (context) => const [
-                          PopupMenuItem(
-                            value: 'rename',
-                            child: Text('Rename'),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete'),
-                          ),
+                          PopupMenuItem(value: 'rename', child: Text('Rename')),
+                          PopupMenuItem(value: 'delete', child: Text('Delete')),
                         ],
                       ),
                       onTap: () => Navigator.of(context).push(
@@ -475,8 +467,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
             Navigator.of(context).pop();
             Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) =>
-                    _VersionScreen(docId: widget.docId, rev: rev),
+                builder: (_) => _VersionScreen(docId: widget.docId, rev: rev),
               ),
             );
           },
@@ -496,16 +487,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
         title: Text(doc?.title ?? 'Canvas'),
         actions: [
           if (doc != null && !_editing) ...[
-            if (doc.type == CanvasDocType.html ||
-                doc.type == CanvasDocType.svg)
+            if (doc.type == CanvasDocType.html || doc.type == CanvasDocType.svg)
               IconButton(
                 tooltip: doc.networkAllowed
                     ? 'Network access on (tap to block)'
                     : 'Offline (tap to allow network)',
                 icon: Icon(
-                  doc.networkAllowed
-                      ? Icons.wifi
-                      : Icons.wifi_off_outlined,
+                  doc.networkAllowed ? Icons.wifi : Icons.wifi_off_outlined,
                 ),
                 onPressed: _toggleNetwork,
               ),
@@ -537,9 +525,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       body: _store == null
           ? const Center(child: CircularProgressIndicator())
           : doc == null
-          ? const Center(
-              child: Text('This document no longer exists.'),
-            )
+          ? const Center(child: Text('This document no longer exists.'))
           : _editing
           ? Padding(
               padding: const EdgeInsets.all(12),
@@ -577,10 +563,7 @@ class _DocView extends StatelessWidget {
       case CanvasDocType.markdown:
         return _MarkdownView(content: doc.content);
       case CanvasDocType.html:
-        return _HtmlView(
-          html: doc.content,
-          networkAllowed: doc.networkAllowed,
-        );
+        return _HtmlView(html: doc.content, networkAllowed: doc.networkAllowed);
       case CanvasDocType.svg:
         // SVG renders inside the same offline sandbox as HTML.
         return _HtmlView(
@@ -853,10 +836,7 @@ class _HistorySheet extends StatelessWidget {
               ),
             ),
           ),
-          Text(
-            'Version history',
-            style: theme.textTheme.titleMedium,
-          ),
+          Text('Version history', style: theme.textTheme.titleMedium),
           Text(
             '${doc.versions.length} version(s) · current is rev ${doc.rev}',
             style: theme.textTheme.bodySmall?.copyWith(
@@ -1088,9 +1068,7 @@ List<_DiffLine> _lineDiff(String oldText, String newText) {
 
 List<_DiffLine> _coarseDiff(List<String> a, List<String> b) {
   var prefix = 0;
-  while (prefix < a.length &&
-      prefix < b.length &&
-      a[prefix] == b[prefix]) {
+  while (prefix < a.length && prefix < b.length && a[prefix] == b[prefix]) {
     prefix++;
   }
   var suffix = 0;
@@ -1140,11 +1118,7 @@ class _DiffView extends StatelessWidget {
             Colors.red.shade300,
             '-',
           ),
-          _DiffOp.same => (
-            Colors.transparent,
-            theme.colorScheme.outline,
-            ' ',
-          ),
+          _DiffOp.same => (Colors.transparent, theme.colorScheme.outline, ' '),
         };
         return Container(
           color: bg,

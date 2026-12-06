@@ -20,7 +20,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -122,8 +122,7 @@ bool _isTableDelimiter(String line) {
   final t = line.trim();
   if (t.isEmpty || !t.contains('-')) return false;
   if (RegExp(r'[^|\-:\s]').hasMatch(t)) return false;
-  final cells =
-      t.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty);
+  final cells = t.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty);
   if (cells.isEmpty) return false;
   return cells.every((c) => RegExp(r'^:?-+:?$').hasMatch(c));
 }
@@ -238,15 +237,17 @@ List<RichSegment> segmentMarkdown(String source) {
           bodyLines.add(lines[i].replaceFirst(_blockquoteStrip, ''));
           i++;
         }
-        segments.add(CalloutSegment(
-          kind: kind,
-          title: title.isEmpty
-              ? kind[0].toUpperCase() + kind.substring(1)
-              : title,
-          body: bodyLines.join('\n'),
-          foldable: fold != null,
-          open: fold != '-',
-        ));
+        segments.add(
+          CalloutSegment(
+            kind: kind,
+            title: title.isEmpty
+                ? kind[0].toUpperCase() + kind.substring(1)
+                : title,
+            body: bodyLines.join('\n'),
+            foldable: fold != null,
+            open: fold != '-',
+          ),
+        );
         continue;
       }
       // GFM table: a pipe row followed by a delimiter row.
@@ -269,7 +270,8 @@ List<RichSegment> segmentMarkdown(String source) {
           i++;
         }
         segments.add(
-            TableSegment(headers: headers, rows: rows, aligns: aligns));
+          TableSegment(headers: headers, rows: rows, aligns: aligns),
+        );
         continue;
       }
     }
@@ -343,8 +345,7 @@ class _SortableTableState extends State<SortableTable> {
   }
 
   Future<void> _copyTsv() async {
-    final buf = StringBuffer()
-      ..writeln(widget.headers.join('\t'));
+    final buf = StringBuffer()..writeln(widget.headers.join('\t'));
     for (final row in widget.rows) {
       buf.writeln(row.join('\t'));
     }
@@ -444,9 +445,7 @@ class _SortableTableState extends State<SortableTable> {
                 for (var k = 0; k < order.length; k++)
                   TableRow(
                     decoration: k.isOdd
-                        ? BoxDecoration(
-                            color: color.withValues(alpha: 0.04),
-                          )
+                        ? BoxDecoration(color: color.withValues(alpha: 0.04))
                         : null,
                     children: [
                       for (var i = 0; i < widget.headers.length; i++)
@@ -457,10 +456,7 @@ class _SortableTableState extends State<SortableTable> {
                           ),
                           child: Align(
                             alignment: _cellAlignment(i),
-                            child: Text(
-                              _cell(order[k], i),
-                              style: cellStyle,
-                            ),
+                            child: Text(_cell(order[k], i), style: cellStyle),
                           ),
                         ),
                     ],
@@ -610,8 +606,9 @@ class _CalloutCardState extends State<_CalloutCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap:
-                widget.foldable ? () => setState(() => _open = !_open) : null,
+            onTap: widget.foldable
+                ? () => setState(() => _open = !_open)
+                : null,
             borderRadius: BorderRadius.circular(8),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -702,12 +699,8 @@ class _CopyIconButtonState extends State<_CopyIconButton> {
   }
 }
 
-TextStyle _monoStyle(Color color) => TextStyle(
-      fontFamily: 'monospace',
-      fontSize: 13,
-      height: 1.4,
-      color: color,
-    );
+TextStyle _monoStyle(Color color) =>
+    TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.4, color: color);
 
 /// Shared chrome for code-like blocks: language label + copy button.
 class _CodeChrome extends StatelessWidget {
@@ -792,8 +785,7 @@ class RichCodeBlockBuilder extends MarkdownElementBuilder {
   /// the widget itself is discarded in [visitElementAfter], which rebuilds
   /// the block from [md.Element.textContent].
   @override
-  Widget? visitText(md.Text text, TextStyle? preferredStyle) =>
-      Text(text.text);
+  Widget? visitText(md.Text text, TextStyle? preferredStyle) => Text(text.text);
 
   @override
   Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
@@ -805,8 +797,7 @@ class RichCodeBlockBuilder extends MarkdownElementBuilder {
     if (lang == 'mermaid') {
       return _MermaidBlock(source: code, textColor: textColor);
     }
-    final isDiff =
-        lang == 'diff' || lang == 'patch' || looksLikeDiff(code);
+    final isDiff = lang == 'diff' || lang == 'patch' || looksLikeDiff(code);
     if (isDiff) {
       return _DiffBlock(code: code, textColor: textColor);
     }
@@ -885,8 +876,10 @@ String stripAnsi(String t) =>
 /// True when the text reads like a unified diff.
 bool looksLikeDiff(String raw) {
   final text = stripAnsi(raw);
-  if (!RegExp(r'^(@@ .* @@|diff --git |--- \S)', multiLine: true)
-      .hasMatch(text)) {
+  if (!RegExp(
+    r'^(@@ .* @@|diff --git |--- \S)',
+    multiLine: true,
+  ).hasMatch(text)) {
     return false;
   }
   return RegExp(r'^[+-](?![+-]{2} )', multiLine: true).hasMatch(text);
@@ -899,8 +892,8 @@ _DiffLineClass _diffLineClass(String l) {
   if (l.startsWith('┊')) return _DiffLineClass.meta;
   if (RegExp(r'^a\/.* → b\/').hasMatch(l)) return _DiffLineClass.file;
   if (RegExp(
-          r'^(diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )')
-      .hasMatch(l)) {
+    r'^(diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )',
+  ).hasMatch(l)) {
     return _DiffLineClass.file;
   }
   if (l.startsWith('+')) return _DiffLineClass.add;
@@ -955,9 +948,7 @@ class _DiffBlockState extends State<_DiffBlock> {
       case _DiffLineClass.file:
         return base.copyWith(fontWeight: FontWeight.bold);
       case _DiffLineClass.meta:
-        return base.copyWith(
-          color: widget.textColor.withValues(alpha: 0.55),
-        );
+        return base.copyWith(color: widget.textColor.withValues(alpha: 0.55));
       case _DiffLineClass.add:
       case _DiffLineClass.del:
       case _DiffLineClass.warn:
@@ -974,7 +965,8 @@ class _DiffBlockState extends State<_DiffBlock> {
     final allLines = body.split('\n');
     if (allLines.isNotEmpty && allLines.last.isEmpty) allLines.removeLast();
     final hidden = allLines.length - RichCodeBlockBuilder.previewLines;
-    final lines = (_open || allLines.length <= RichCodeBlockBuilder.previewLines)
+    final lines =
+        (_open || allLines.length <= RichCodeBlockBuilder.previewLines)
         ? allLines
         : allLines.take(RichCodeBlockBuilder.previewLines).toList();
     final diffLines = Column(
@@ -1177,8 +1169,11 @@ class _MermaidViewerDialogState extends State<_MermaidViewerDialog> {
   /// HTML shell: bundled mermaid renders the diagram to SVG and posts it
   /// back over the `Mermaid` JS channel. `htmlLabels: false` keeps labels
   /// as SVG text elements so flutter_svg can draw them (no foreignObject).
-  static String _viewerHtml(String mermaidJs, String source,
-      {required bool dark}) {
+  static String _viewerHtml(
+    String mermaidJs,
+    String source, {
+    required bool dark,
+  }) {
     final srcJson = jsonEncode(source);
     return '''
 <!DOCTYPE html><html><head>
@@ -1263,34 +1258,31 @@ mermaid.render('mmd', src).then(function(r) {
         body: _error != null
             ? _errorView(theme)
             : _svg != null
-                ? Container(
-                    color: theme.scaffoldBackgroundColor,
-                    child: InteractiveViewer(
-                      transformationController: _zoom,
-                      minScale: 0.5,
-                      maxScale: 6.0,
-                      child: Center(
-                        child: SvgPicture.string(
-                          _svg!,
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                  )
-                : Stack(
-                    children: [
-                      // The WebView must be mounted for the render JS to run;
-                      // it stays 1px until the SVG arrives.
-                      SizedBox(
-                        width: 1,
-                        height: 1,
-                        // Non-null here: a null controller sets _error,
-                        // which takes the _errorView branch above.
-                        child: WebViewWidget(controller: _controller!),
-                      ),
-                      const Center(child: CircularProgressIndicator()),
-                    ],
+            ? Container(
+                color: theme.scaffoldBackgroundColor,
+                child: InteractiveViewer(
+                  transformationController: _zoom,
+                  minScale: 0.5,
+                  maxScale: 6.0,
+                  child: Center(
+                    child: SvgPicture.string(_svg!, fit: BoxFit.contain),
                   ),
+                ),
+              )
+            : Stack(
+                children: [
+                  // The WebView must be mounted for the render JS to run;
+                  // it stays 1px until the SVG arrives.
+                  SizedBox(
+                    width: 1,
+                    height: 1,
+                    // Non-null here: a null controller sets _error,
+                    // which takes the _errorView branch above.
+                    child: WebViewWidget(controller: _controller!),
+                  ),
+                  const Center(child: CircularProgressIndicator()),
+                ],
+              ),
       ),
     );
   }
@@ -1299,8 +1291,11 @@ mermaid.render('mmd', src).then(function(r) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Icon(Icons.broken_image_outlined,
-            size: 40, color: theme.colorScheme.error),
+        Icon(
+          Icons.broken_image_outlined,
+          size: 40,
+          color: theme.colorScheme.error,
+        ),
         const SizedBox(height: 12),
         Text(
           'Couldn\u2019t render this diagram.',
@@ -1336,10 +1331,10 @@ mermaid.render('mmd', src).then(function(r) {
 /// span is consumed first) and `\$` is still an escaped dollar.
 class InlineMathSyntax extends md.InlineSyntax {
   InlineMathSyntax()
-      : super(
-          r'\$(?![\s$])([^$\n]*?[^\s$\\])\$(?![\d$])',
-          startCharacter: 0x24, // $
-        );
+    : super(
+        r'\$(?![\s$])([^$\n]*?[^\s$\\])\$(?![\d$])',
+        startCharacter: 0x24, // $
+      );
 
   @override
   bool onMatch(md.InlineParser parser, Match match) {
@@ -1365,10 +1360,7 @@ class InlineMathBuilder extends MarkdownElementBuilder {
       tex,
       mathStyle: MathStyle.text,
       textStyle: style,
-      onErrorFallback: (_) => Text(
-        '\$$tex\$',
-        style: _monoStyle(textColor),
-      ),
+      onErrorFallback: (_) => Text('\$$tex\$', style: _monoStyle(textColor)),
     );
   }
 }
@@ -1395,10 +1387,8 @@ class _MathBlock extends StatelessWidget {
           tex,
           mathStyle: MathStyle.display,
           textStyle: TextStyle(color: textColor, fontSize: 16),
-          onErrorFallback: (_) => SelectableText(
-            tex,
-            style: _monoStyle(textColor),
-          ),
+          onErrorFallback: (_) =>
+              SelectableText(tex, style: _monoStyle(textColor)),
         ),
       ),
     );
@@ -1433,9 +1423,7 @@ class _TappableCheckboxState extends State<TappableCheckbox> {
           border: Border.all(color: accent, width: 1.6),
           color: _on ? accent.withValues(alpha: 0.2) : Colors.transparent,
         ),
-        child: _on
-            ? Icon(Icons.check, size: 14, color: accent)
-            : null,
+        child: _on ? Icon(Icons.check, size: 14, color: accent) : null,
       ),
     );
   }
@@ -1480,9 +1468,9 @@ class _RichConfig {
   }
 
   Map<String, MarkdownElementBuilder> builders() => {
-        'pre': RichCodeBlockBuilder(textColor: textColor),
-        'math_inline': InlineMathBuilder(textColor: textColor),
-      };
+    'pre': RichCodeBlockBuilder(textColor: textColor),
+    'math_inline': InlineMathBuilder(textColor: textColor),
+  };
 }
 
 /// Renders a list of [RichSegment]s with one shared config.
@@ -1504,31 +1492,26 @@ class _SegmentList extends StatelessWidget {
   Widget _build(BuildContext context, RichSegment s) {
     return switch (s) {
       TextSegment(:final markdown) => MarkdownBody(
-          data: markdown,
-          selectable: true,
-          styleSheet: config.styleSheet(context),
-          builders: config.builders(),
-          inlineSyntaxes: [InlineMathSyntax()],
-          checkboxBuilder: (val) => TappableCheckbox(initial: val),
-          onTapLink: (text, href, title) => config.onTapLink(href),
-        ),
-      TableSegment(
-        :final headers,
-        :final rows,
-        :final aligns
-      ) =>
-        SortableTable(
-          headers: headers,
-          rows: rows,
-          aligns: aligns,
-          textColor: config.textColor,
-        ),
+        data: markdown,
+        selectable: true,
+        styleSheet: config.styleSheet(context),
+        builders: config.builders(),
+        inlineSyntaxes: [InlineMathSyntax()],
+        checkboxBuilder: (val) => TappableCheckbox(initial: val),
+        onTapLink: (text, href, title) => config.onTapLink(href),
+      ),
+      TableSegment(:final headers, :final rows, :final aligns) => SortableTable(
+        headers: headers,
+        rows: rows,
+        aligns: aligns,
+        textColor: config.textColor,
+      ),
       CalloutSegment(
         :final kind,
         :final title,
         :final body,
         :final foldable,
-        :final open
+        :final open,
       ) =>
         _CalloutCard(
           kind: kind,
@@ -1539,9 +1522,9 @@ class _SegmentList extends StatelessWidget {
           config: config,
         ),
       MathBlockSegment(:final tex) => _MathBlock(
-          tex: tex,
-          textColor: config.textColor,
-        ),
+        tex: tex,
+        textColor: config.textColor,
+      ),
     };
   }
 }

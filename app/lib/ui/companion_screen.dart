@@ -177,11 +177,11 @@ class _CompanionScreenState extends State<CompanionScreen> with RouteAware {
     return StreamBuilder<void>(
       stream: scope.presentation.stream,
       builder: (context, _) => _Surface(
-          scope: scope,
-          asleep: _asleep,
-          onSleep: _toggleSleep,
-          onMenu: widget.onMenu,
-        ),
+        scope: scope,
+        asleep: _asleep,
+        onSleep: _toggleSleep,
+        onMenu: widget.onMenu,
+      ),
     );
   }
 }
@@ -212,59 +212,62 @@ class _Surface extends StatelessWidget {
       backgroundColor: museInk,
       body: DecoratedBox(
         decoration: museBackdrop(),
-        child: SafeArea(
-          child: Column(
-            children: [
-              _Header(
-                name: presentation.name ?? 'Muse',
-                battery: presentation.battery,
-                asleep: asleep,
-                onSleep: onSleep,
-                onMenu: onMenu,
-              ),
-              Expanded(
-                child: Stack(
-                  children: [
-                    Column(
-                      children: [
-                        Expanded(
-                          child: landscape
-                              ? _LandscapeBody(
-                                  presentation: presentation,
-                                  asleep: asleep,
-                                  theme: theme,
-                                )
-                              : _PortraitBody(
-                                  presentation: presentation,
-                                  asleep: asleep,
-                                  theme: theme,
-                                ),
-                        ),
-                      ],
-                    ),
-                    if (asleep)
-                      Positioned.fill(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: onSleep,
-                          child: ColoredBox(
-                            color: museInk.withValues(alpha: 0.94),
-                            child: Center(
-                              child: Text(
-                                'Tap to wake',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  color: museMist,
-                                  letterSpacing: 1.2,
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: Column(
+              children: [
+                _Header(
+                  name: presentation.name ?? 'Muse',
+                  battery: presentation.battery,
+                  asleep: asleep,
+                  onSleep: onSleep,
+                  onMenu: onMenu,
+                ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Column(
+                        children: [
+                          Expanded(
+                            child: landscape
+                                ? _LandscapeBody(
+                                    presentation: presentation,
+                                    asleep: asleep,
+                                    theme: theme,
+                                  )
+                                : _PortraitBody(
+                                    presentation: presentation,
+                                    asleep: asleep,
+                                    theme: theme,
+                                  ),
+                          ),
+                        ],
+                      ),
+                      if (asleep)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onSleep,
+                            child: ColoredBox(
+                              color: museInk.withValues(alpha: 0.94),
+                              child: Center(
+                                child: Text(
+                                  'Tap to wake',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: museMist,
+                                    letterSpacing: 1.2,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -342,10 +345,7 @@ class _LandscapeBody extends StatelessWidget {
             child: Column(
               children: [
                 Expanded(
-                  child: _Character(
-                    presentation: presentation,
-                    asleep: asleep,
-                  ),
+                  child: _Character(presentation: presentation, asleep: asleep),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -371,8 +371,7 @@ class _LandscapeBody extends StatelessWidget {
                   const SizedBox(height: 12),
                   _ConnectionStatus(
                     key: const ValueKey('connection_status'),
-                    state:
-                        presentation.connection ?? ConnectionState.unpaired,
+                    state: presentation.connection ?? ConnectionState.unpaired,
                     detail: presentation.statusDetail,
                   ),
                 ],
@@ -617,9 +616,9 @@ class _CharacterState extends State<_Character> with WidgetsBindingObserver {
     } on PhoneActionException catch (e) {
       if (!mounted) return;
       scope.presentation.applyPose(AvatarPose.idle);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
     } catch (_) {
       if (!mounted) return;
       scope.presentation.applyPose(AvatarPose.idle);
@@ -713,13 +712,17 @@ class _CharacterState extends State<_Character> with WidgetsBindingObserver {
       final wav = await scope.phone.stopRecording();
       if (!mounted) return;
       final id = scope.chat.addSending('Voice note');
-      final result = await scope.service.sendChat('\U0001f3a4 Voice note', null, [
-        ChatAttachment(
-          mimeType: 'audio/wav',
-          filename: 'voice_note.wav',
-          bytes: wav,
-        ),
-      ]);
+      final result = await scope.service.sendChat(
+        '\u{1F3A4} Voice note',
+        null,
+        [
+          ChatAttachment(
+            mimeType: 'audio/wav',
+            filename: 'voice_note.wav',
+            bytes: wav,
+          ),
+        ],
+      );
       if (!mounted) return;
       if (result['ok'] == true) {
         scope.chat.markSent(id);
@@ -912,8 +915,7 @@ class _ChoiceCardOverlay extends StatelessWidget {
               children: [
                 for (final button in card.buttons)
                   FilledButton.tonal(
-                    onPressed: () =>
-                        ChoiceCardStore.instance.choose(button.id),
+                    onPressed: () => ChoiceCardStore.instance.choose(button.id),
                     child: Text(button.label),
                   ),
               ],

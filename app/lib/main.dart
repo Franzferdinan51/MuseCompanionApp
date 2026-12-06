@@ -227,8 +227,7 @@ Future<void> main() async {
     introSent: settings.loadIntroSent(),
     persistIntro: settings.saveIntroSent,
     onCharacterUrl: (url) async {
-      final result =
-          await executor.run('display.draw_url', {'url': url}, null);
+      final result = await executor.run('display.draw_url', {'url': url}, null);
       return result['ok'] == true;
     },
   );
@@ -427,9 +426,9 @@ class _AutoCaptureScheduler {
     required SettingsStore settings,
     required PhoneBridge phone,
     required _ChatPoster poster,
-  })  : _settings = settings,
-        _phone = phone,
-        _poster = poster;
+  }) : _settings = settings,
+       _phone = phone,
+       _poster = poster;
 
   final SettingsStore _settings;
   final PhoneBridge _phone;
@@ -462,12 +461,17 @@ class _AutoCaptureScheduler {
           '${now.year}-${_two(now.month)}-${_two(now.day)} '
           '${_two(now.hour)}:${_two(now.minute)}';
       final message = 'Auto-capture $stamp (${s.cameraFacing} camera)';
-      // TODO: ADB info was sending as empty voice notes instead of text.
-      // Disabled until the sendChat routing is fixed.
-      await _poster.send(
-        message,
-        [ChatAttachment(mimeType: 'image/jpeg', filename: 'auto-capture.jpg', bytes: jpeg)],
-      );
+      // Auto-capture is opt-in (Settings, default off). An older build
+      // routed this caption as an empty voice note instead of text; the
+      // send below posts it as a normal chat message with the JPEG
+      // attached.
+      await _poster.send(message, [
+        ChatAttachment(
+          mimeType: 'image/jpeg',
+          filename: 'auto-capture.jpg',
+          bytes: jpeg,
+        ),
+      ]);
       debugPrint('[muse] auto-capture posted');
     } catch (e) {
       debugPrint('[muse] auto-capture failed: $e');
@@ -668,9 +672,7 @@ class _MuseCompanionAppState extends State<MuseCompanionApp>
               child: child ?? const SizedBox.shrink(),
             );
           },
-          home: const ApprovalPromptListener(
-            child: HomeTabs(),
-          ),
+          home: const ApprovalPromptListener(child: HomeTabs()),
         ),
       ),
     );
