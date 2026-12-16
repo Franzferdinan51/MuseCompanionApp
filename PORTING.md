@@ -867,3 +867,136 @@ see section 9.
 - Tests: `app/test/{app,gadget,ui,helpers}` + `testdata/link_pairing_v5.json`
   golden vectors — a port should pass the same vectors (pairing, Noise,
   envelope, framing, invoke shapes, chat events).
+
+---
+
+# Native port — results (2026-12-16)
+
+The native Kotlin + Jetpack Compose port lives in `native-app/`
+(applicationId `dev.musecompanion.muse_companion`; debug builds take
+a `.dev` suffix so they install beside the shipping app). Version is
+unified to **0.3.2-native.1** (the Flutter build's `main.dart`
+hardcoded 0.2.7 against pubspec 0.3.2+14; the port follows pubspec).
+
+## Architecture
+
+- The Flutter build's own Kotlin bridges are carried over **byte-
+  identical** (PhoneBridge, ScreenControl + MuseAccessibilityService,
+  UsbOtgManager, UsbSerialManager, GadgetBlePeripheral,
+  MuseNotificationListener). They were written against Flutter's
+  MethodChannel/EventChannel, so the port ships a small in-process
+  channel shim (`io.flutter.plugin.common`, `ChannelHub`) and the app
+  plays Dart's role. `MuseBridge` is the app-side facade.
+- Protocol layer ported 1:1 and validated before UI work: BLE pairing
+  v5 (P-256 ECDH + HKDF-SHA256 + AES-256-GCM) replays the repo's
+  golden test vector exactly (transcript, keys, session id, and the
+  client-finished record all match); Noise_XX_25519_AESGCM_SHA256
+  (X25519 via BouncyCastle), the protobuf service envelope, chunk
+  framing, the link session (register / heartbeat / invokes, max 4
+  concurrent / chat subscribe with seq dedupe), the BLE SetupController,
+  and the token-refresh connection loop with its backoff rules.
+- The persistent connection lives behind a real foreground service
+  (`LinkForegroundService`, connectedDevice type, channel `muse_link`,
+  state-mirroring notification with Stop) — the process class the
+  low-memory killer reaps last, which is the property that fixes the
+  LOW_MEMORY companion kills.
+- The on-device agent is ported: LM Studio tool-calling loop
+  (max 10 rounds, role-based model resolution), the 44-tool catalogue
+  mapped onto the same command executor the link uses, approval-gated
+  tools routed through the approval service (denial returns
+  `denied: …` to the model), SystemOne narrowing (fail-open), canvas
+  tools, and file-backed agent memory.
+
+## Parity against the inventory
+
+Ported: all 13 screens (6 drawer tabs + Dashboard, Diagnostics,
+Agent Memory, Canvas list/document, Live, Pairing) + the approval
+overlay; all 87 registered commands including `local_ai.run_task`;
+BLE pairing v5 + provisioning (verify-then-commit, `provision_*`
+failure statuses, session-gone direct save); Noise link session;
+chat with history persistence, offline outbox, voice notes, share
+intake, canvas cards; voice (hold-to-talk, Android/OpenRouter/local
+TTS routing, openWakeWord "Hey Jarvis" pipeline with the same
+threshold formula, Live listen→think→speak loop with 5-minute idle
+end); approvals (once / always / deny, 60 s modal, notification
+fallback with Allow/Deny actions); Home Assistant + publish-only
+MQTT bridge (30 s state cadence, default prefix `muse/`); auto-
+capture loop; USB storage/serial through the original bridges;
+settings with the exact `muse_settings_` keys and secure-storage
+key names of the Flutter build.
+
+Partial / different, honestly:
+- **Chat markdown** renders a subset (headers, bullets, bold,
+  italic, inline code, fenced code, links). The Flutter build's
+  KaTeX, Mermaid, and table rendering are not reproduced.
+- **3D stage**: a GLB character falls back to the bundled pose
+  videos (the video stage). The pixel stage and video stage are
+  fully ported, including the avatar_motion pose curves.
+- **Canvas** renders in one sandboxed WebView (no JS bridges, no
+  file access) — the app's only WebView, justified because canvas
+  documents are arbitrary agent-authored HTML, exactly as in the
+  Flutter build.
+- **Theme**: the port defaults to the dark palette (the glossy
+  backdrop is dark in both Flutter themes); the light palette is
+  available in Settings but is not the default. Material3 does not
+  seed LocalContentColor from the color scheme, so the theme
+  provides it explicitly.
+- The Muse link protocol has **no per-turn cancel and no choice
+  messages** (those were Hermes), so the native chat has no stop
+  button and no choice dialog — matching the Flutter build's wire
+  behavior.
+- Untested end-to-end (no counterpart available during the port):
+  a full BLE pairing + Noise session against a live Muse VM (the
+  crypto is vector-verified and the wizard advertises/connects, but
+  no second device completed a pairing), USB serial/OTG with a real
+  device attached, HA/MQTT against a live broker, wake word against
+  real speech, and the local agent against a live LM Studio model.
+
+## Design parity
+
+The look is ported, not approximated: exact palette from
+`muse_theme.dart` (museBlue #1877F2, deep #0A3F86, ink #07101C,
+night #0C1828, card #14305A, input #13233C, mist #F4F8FF), the
+glossy bubble backdrop image, the floating bubble top bar (menu,
+glossy Juno logo, pulse icon, white bold agent-name title, theme
+moon, battery %), the slide-in drawer (ink, logo header, bubble
+pill on the active row — there is no bottom navigation bar in the
+original), bubble cards/buttons at radius 22 with the gloss band,
+and the Companion layout (mic + letter-spaced status, round stage,
+"Tap to pet, hold to talk", caption bubble, green-dot agent chip).
+Muse has **no profile chip** (that was Hermes) and none was added.
+
+Verified side-by-side on the Moto G (original vs native, Companion
+screen, landscape): same backdrop, top bar, stage treatment, and
+caption/chip arrangement. Remaining visual differences: (1) the
+native stage on a fresh install shows the bundled Juno logo
+pixelated at a 64-pixel grid — the original's pixel stage does the
+same treatment of whatever character it holds; the comparison shot
+of the original held a drawn 3D-style character while the native
+install was unpaired and undrawn; (2) status read PAIRING on the
+native shot (fresh, unpaired install) vs READY on the paired
+original; (3) the native caption bubble renders at its minimum
+height when the caption is empty.
+
+## On-device verification (Moto G, 2026-12-16)
+
+- `./gradlew assembleDebug` — BUILD SUCCESSFUL.
+- Installed as `dev.musecompanion.muse_companion.dev` beside the
+  shipping app; the shipping app was never uninstalled, overwritten,
+  or data-cleared. One-client rule observed throughout: other
+  companion clients were force-stopped before each launch and the
+  .dev build was force-stopped when each round ended. (Note: the
+  shipping app's process respawns after force-stop because Android
+  keeps its notification-listener service bound; its link service
+  does not resume from that stub.)
+- Screenshots: Pairing wizard (identity generated —
+  `homelink-<suffix>` / `MuseGadget<SUFFIX>` consistent), BLE
+  advertising started from the wizard (button state + "Advertising…"
+  line), Companion screen, drawer.
+- Memory (dumpsys meminfo, same phone, idle at Companion):
+  native .dev **TOTAL PSS 253,501 KB** (SwapPss 295 KB, Graphics
+  59,976 KB, one process, WebViews: 0) vs the shipping Flutter app
+  fully launched **TOTAL PSS 432,832 KB**. PSS swings with system
+  pressure; the structural wins are the absence of the Flutter
+  engine and of any Chromium renderer process, and the foreground-
+  service link.
